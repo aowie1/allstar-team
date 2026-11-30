@@ -47,7 +47,7 @@ The hook prevents accidents. It is not a security boundary. It inspects only Edi
 - git or gh run through another program or a nested shell: `bash -c`, `sh -c`, `eval`, `xargs`, `env`, `sudo`, `find -exec`, aliases and shell functions
 - command substitution and process substitution: backticks, `$(...)`, `<(...)`
 - `popd`, `cd -` (the directory is left unchanged), and a `cd` inside a `( ... )` subshell, which is treated as if it carried on after the subshell
-- an unparseable command whose session directory is not the primary checkout but that uses `git -C <primary>`
+- an unparseable command whose session directory is not the primary checkout but that targets it with `git -C`, `--git-dir`/`--work-tree`, or a `GIT_DIR=`/`GIT_WORK_TREE=` prefix or `export`
 - `gh` commands other than the three listed above (merge policy belongs to the plugin hook, #10)
 - a primary checkout reached through `GIT_DIR`/`GIT_WORK_TREE` set in the environment the session was started with (only an inline prefix on the command is caught)
 

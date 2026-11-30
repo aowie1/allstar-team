@@ -131,6 +131,11 @@ check "double-quoted <<EOF NL commit" deny  Bash "$P" $'echo "<<EOF"\ngit commit
 check "\$(( << )) NL commit"          deny  Bash "$P" $'echo $(( 1 << 2 ))\ngit commit -m x'
 check "(( << )) NL commit"            deny  Bash "$P" $'(( x = 1 << 2 ))\ngit commit -m x'
 check "commented <<EOF NL commit"     deny  Bash "$P" $'git status # <<EOF\ngit commit -m x'
+check "<<'EOF'x delimiter NL commit"  deny  Bash "$P" $'cat <<\'EOF\'x\nbody\nEOFx\ngit commit -m x'
+check "<<EO\"F\" delimiter NL commit"  deny  Bash "$P" $'cat <<EO"F"\nbody\nEOF\ngit commit -m x'
+check "<<EOF\$v delimiter NL commit"   deny  Bash "$P" $'cat <<EOF$v\nbody\nEOF$v\ngit commit -m x'
+check "\$[1<<2] NL commit"            deny  Bash "$P" $'echo $[1<<2]\ngit commit -m x'
+check "\${x:-<<EOF} NL commit"        deny  Bash "$P" $'echo ${x:-<<EOF}\ngit commit -m x'
 check "&&> glued to separator"        deny  Bash "$P" "git status &&>/dev/null git commit -m x"
 check "||> glued to separator"        deny  Bash "$P" "git status ||>/dev/null git commit -m x"
 check "unparseable /usr/bin/git"      deny  Bash "$P" "/usr/bin/git commit -m \"it's"

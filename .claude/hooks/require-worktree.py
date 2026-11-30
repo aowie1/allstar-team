@@ -14,6 +14,10 @@ Reads the hook input JSON on stdin. To deny, prints a PreToolUse
 permissionDecision of "deny" and exits 0. Otherwise prints nothing and exits 0,
 so the normal permission flow applies. On any internal error it fails open:
 one stderr line, exit 0. Needs git >= 2.31 (rev-parse --path-format).
+
+If the heredoc scanner (strip_heredocs) causes trouble again, the fallback is to
+remove heredoc stripping and accept false denies in the primary checkout, not to
+add more parsing.
 """
 import json
 import os
@@ -54,7 +58,7 @@ WRAPPERS = {"time", "command", "exec", "nice"}
 ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.S)
 PUNCT = set("();<>|&\n")
 # The delimiter after `<<`: `EOF`, `-EOF`, ` 'EOF'`, `"EOF"`.
-HEREDOC_WORD = re.compile(r"-?[ \t]*(['\"]?)([A-Za-z0-9_.-]+)\1")
+HEREDOC_WORD = re.compile(r"-?[ \t]*(['\"]?)([A-Za-z0-9_.-]+)\1(?=[\s;&|()<>]|$)")
 # Redirect operators. Any other token mixing `<`/`>` with `;&|()` also separates commands (`&&>`, `;>`).
 REDIRECT_OPS = {"<", ">", ">>", "<<", "<<<", "<>", ">|", "&>", "&>>", ">&", "<&"}
 # git or gh, also by path (`/usr/bin/git`), for the unparseable-command fallback.

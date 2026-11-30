@@ -53,9 +53,14 @@ SYMREF_READ_FLAGS = {"-q", "--quiet", "--short", "--recurse", "--no-recurse"}
 WRAPPERS = {"time", "command", "exec", "nice"}
 ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.S)
 PUNCT = set("();<>|&\n")
-# `<<EOF`, `<<-EOF`, `<< 'EOF'`, `<<"EOF"`, but not a `<<<` here-string.
-HEREDOC = re.compile(r"(?<!<)<<(?!<)-?[ \t]*(['\"]?)([A-Za-z0-9_.-]+)\1")
-GIT_OR_GH = re.compile(r"(^|[\s;&|(`])(git|gh)(\s|$)")
+# The delimiter after `<<`: `EOF`, `-EOF`, ` 'EOF'`, `"EOF"`.
+HEREDOC_WORD = re.compile(r"-?[ \t]*(['\"]?)([A-Za-z0-9_.-]+)\1")
+# Redirect operators. Any other token mixing `<`/`>` with `;&|()` also separates commands (`&&>`, `;>`).
+REDIRECT_OPS = {"<", ">", ">>", "<<", "<<<", "<>", ">|", "&>", "&>>", ">&", "<&"}
+# git or gh, also by path (`/usr/bin/git`), for the unparseable-command fallback.
+GIT_OR_GH = re.compile(r"(^|[\s;&|(`/])(git|gh)(\s|$)")
+# `cd`/`pushd <dir>` for the unparseable-command fallback.
+CD_TARGET = re.compile(r"(?:^|[\s;&|(])(?:cd|pushd)[ \t]+(?:-[-LPe@]*[ \t]+)*(\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|()]+)")
 SHORT_CLUSTER = re.compile(r"-[A-Za-z]+")
 
 
@@ -181,16 +186,81 @@ def gh_denied(args):
 
 
 def strip_heredocs(command):
-    """Drop heredoc bodies, which are data, not commands, and may hold unbalanced quotes."""
+    """Drop heredoc bodies, which are data, not commands, and may hold unbalanced quotes.
+
+    Only an unquoted `<<` in command text starts a heredoc. A `<<` inside quotes, a
+    comment, or `$(( ))`/`(( ))` arithmetic does not, so a later line is never
+    hidden by mistake. When unsure, nothing is stripped and the text is checked.
+    """
     out, pending = [], []
-    for line in command.split("\n"):
-        if pending:
-            if line.strip() == pending[0]:
-                pending.pop(0)
+    # Open contexts: '"' double quotes, ')' $( ), '`' backticks, 'p' ( ), 'a' arithmetic.
+    stack = []
+    i, n = 0, len(command)
+    while i < n:
+        c, top = command[i], (stack[-1] if stack else None)
+        if c == "\n" and pending and top not in ('"', "a"):
+            out.append(c)
+            i += 1
+            while pending and i < n:  # skip body lines up to each delimiter line
+                j = command.find("\n", i)
+                j = n if j < 0 else j
+                if command[i:j].strip() == pending[0]:
+                    pending.pop(0)
+                i = j + 1
             continue
-        out.append(line)
-        pending += [m.group(2) for m in HEREDOC.finditer(line)]
-    return "\n".join(out)
+        step = 1
+        if c == "\\":
+            step = 2
+        elif c == "$" and command.startswith("$((", i):
+            stack.append("a")
+            step = 3
+        elif c == "$" and command.startswith("$(", i):
+            stack.append(")")
+            step = 2
+        elif c == "`":
+            if top == "`":
+                stack.pop()
+            else:
+                stack.append("`")
+        elif top == '"':
+            if c == '"':
+                stack.pop()
+        elif top == "a":
+            if c == "(":
+                stack.append("p")
+            elif c == ")":
+                stack.pop()
+                if command.startswith(")", i + 1):
+                    step = 2
+        elif c == "'" or (c == "$" and command.startswith("$'", i)):
+            # single quotes: no escapes; $'...': backslash escapes
+            j = i + (2 if c == "$" else 1)
+            while j < n and command[j] != "'":
+                j += 2 if c == "$" and command[j] == "\\" else 1
+            step = j + 1 - i
+        elif c == '"':
+            stack.append('"')
+        elif c == "(":
+            stack.append("a" if command.startswith("((", i) else "p")
+            step = 2 if stack[-1] == "a" else 1
+        elif c == ")":
+            if top in (")", "p"):
+                stack.pop()
+        elif c == "#" and (i == 0 or command[i - 1] in " \t\n;&|()"):
+            j = command.find("\n", i)
+            step = (n if j < 0 else j) - i  # a comment, up to the newline
+        elif command.startswith("<<<", i):
+            step = 3  # here-string
+        elif command.startswith("<<", i):
+            m = HEREDOC_WORD.match(command, i + 2)
+            if m:
+                pending.append(m.group(2))
+                step = m.end() - i
+            else:
+                step = 2
+        out.append(command[i:i + step])
+        i += step
+    return "".join(out)
 
 
 def segments(command):
@@ -209,7 +279,7 @@ def segments(command):
             skip = False
         elif set(tok) <= PUNCT:
             redirect = "<" in tok or ">" in tok
-            if not redirect or set(tok) & set(";|()\n"):
+            if not redirect or tok not in REDIRECT_OPS:
                 if seg:
                     yield seg
                 seg = []
@@ -230,10 +300,21 @@ def check_bash(command, cwd):
     try:
         segs = list(segments(command))
     except ValueError:
-        # Unparseable (odd quoting): deny git/gh from a primary checkout, allow the rest.
-        root = primary_root(cwd)
-        if root and GIT_OR_GH.search(command):
-            return root, None  # main() words the reason for this case
+        # Unparseable (odd quoting): deny git/gh from a primary checkout, or after a
+        # `cd`/`pushd` into one, and allow the rest.
+        if not GIT_OR_GH.search(command):
+            return None
+        dirs = [cwd]
+        for m in CD_TARGET.finditer(command):
+            d = m.group(1)
+            if d[0] in "'\"":
+                d = d[1:-1]
+            if d != "-":
+                dirs.append(resolve(dirs[-1], d))
+        for d in dirs:
+            root = primary_root(d)
+            if root:
+                return root, None  # main() words the reason for this case
         return None
     exported = []  # GIT_DIR/GIT_WORK_TREE values from `export`, seen by later segments
     for argv in segs:

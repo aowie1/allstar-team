@@ -126,6 +126,17 @@ check "gh pr merge -sd cluster"       deny  Bash "$P" "gh pr merge 1 -sd"
 check "export GIT_DIR then commit"    deny  Bash "$N" "export GIT_DIR=$P/.git; git commit -m x"
 check "escape hatch inline ignored"   deny  Bash "$P" "ALLSTAR_ALLOW_PRIMARY=1 git commit -m x"
 check "escape hatch other value"      deny  Bash "$P" "git commit -m x" ALLSTAR_ALLOW_PRIMARY=0
+check "single-quoted <<EOF NL commit" deny  Bash "$P" $'echo \'<<EOF\'\ngit commit -m x'
+check "double-quoted <<EOF NL commit" deny  Bash "$P" $'echo "<<EOF"\ngit commit -m x'
+check "\$(( << )) NL commit"          deny  Bash "$P" $'echo $(( 1 << 2 ))\ngit commit -m x'
+check "(( << )) NL commit"            deny  Bash "$P" $'(( x = 1 << 2 ))\ngit commit -m x'
+check "commented <<EOF NL commit"     deny  Bash "$P" $'git status # <<EOF\ngit commit -m x'
+check "&&> glued to separator"        deny  Bash "$P" "git status &&>/dev/null git commit -m x"
+check "||> glued to separator"        deny  Bash "$P" "git status ||>/dev/null git commit -m x"
+check "unparseable /usr/bin/git"      deny  Bash "$P" "/usr/bin/git commit -m \"it's"
+check "unparseable /usr/local/bin/git" deny Bash "$P" "/usr/local/bin/git commit -m \"it's"
+check "unparseable after cd primary"  deny  Bash "$N" "cd $P && git commit -m \"it's"
+check "unparseable after cd -- 'primary'" deny Bash "$N" "cd -- '$P' && git commit -m \"it's"
 
 # Bash: allowed in the primary checkout
 check "git worktree add from primary" allow Bash "$P" "git worktree add -b x ../worktrees/x origin/main"
@@ -143,6 +154,9 @@ check "quoted NL in primary log"      allow Bash "$P" $'git log --grep "a\ncommi
 check "gh pr merge without -d (merge policy is #10, not this hook)" allow Bash "$P" "gh pr merge 12 --squash"
 check "heredoc body skipped in primary" allow Bash "$P" $'git status <<\'EOF\'\ndon\'t\nEOF\ngit log -1'
 check "non-git command in primary"    allow Bash "$P" "ls -la"
+check "heredoc body names git commit" allow Bash "$P" $'cat <<EOF\ngit commit -m x\nEOF\ngit status'
+check "<<-'EOF' body names git commit" allow Bash "$P" $'cat > '"$N"$'/f <<-\'EOF\'\n\tgit commit -m "it\'s"\n\tEOF\ngit log -1'
+check "&> redirect is not a separator" allow Bash "$P" "git status &>/dev/null"
 
 # Bash: allowed in a linked worktree
 check "git commit in linked"          allow Bash "$L" "git add . && git commit -m x"
@@ -153,6 +167,7 @@ check "gh pr checkout in linked"      allow Bash "$L" "gh pr checkout 12"
 check "heredoc commit in linked"      allow Bash "$L" $'git commit -m "$(cat <<\'EOF\'\nfix: it\'s fine\n\nbody line\nEOF\n)"'
 check "odd-quote git log in linked"   allow Bash "$L" "git log --grep \"it's"
 check "here-string in linked"         allow Bash "$L" "git commit -F - <<<'msg'"
+check "unparseable after cd linked"   allow Bash "$N" "cd $L && git commit -m \"it's"
 
 # Escape hatch from the hook's own environment
 check "escape hatch in env: Edit"     allow Edit "$P" "$P/sub/file.txt" ALLSTAR_ALLOW_PRIMARY=1

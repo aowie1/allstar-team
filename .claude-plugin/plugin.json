@@ -1,6 +1,6 @@
 {
   "name": "allstar-team",
   "description": "Portable engineering agent roles: code and alignment review, issue review, QA, documentation, system design, security, plus orchestration (PM, review dispatcher, PR contributor).",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "author": { "name": "randen" }
 }

@@ -62,7 +62,21 @@ output:
 
 Orchestrators pass dispatched agents only the run's command flags and the surface; each agent applies its own `agents.<name>` entry, and an orchestrator's entry governs only its own output.
 
-Set `min_priority: p1` to list only P0 (Critical) and P1 (High) findings; the rest are counted, not hidden silently, and verdicts still reflect them. Or per run: `/allstar-team:review-pr 42 --verbosity terse --min-priority p1`. Critical and High findings, owner decisions and the reviewed SHA are shown at every level; `p0` (hide High too) applies only to session output, never to PR comments. Settings come from the base branch's committed config, so a PR cannot change how it is reviewed. Full spec: [`docs/output-formats.md`](docs/output-formats.md). After editing a shared block, run `scripts/check-output-contract.sh`.
+Set `min_priority: p1` to list only P0 (Critical) and P1 (High) findings; the rest are counted, not hidden silently, and verdicts still reflect them. Or per run: `/allstar-team:review-pr 42 --verbosity terse --min-priority p1`. Critical and High findings, owner decisions and the reviewed SHA are shown at every level; `p0` (hide High too) applies only to session output, never to PR comments. Settings and the project playbook (`.claude/allstar-team.md`, or its `CLAUDE.md` fallback) come from the base branch's committed copy, so a PR cannot change how it is reviewed or handled. Full spec: [`docs/output-formats.md`](docs/output-formats.md). After editing a shared block, run `scripts/check-output-contract.sh`.
+
+## Project playbook
+
+Agents are stack-neutral, but every project runs its tracker differently: which labels mean what, what goes in a sprint, where follow-ups are parented. Write that down once in `.claude/allstar-team.md` (copy [`allstar-team.example.md`](allstar-team.example.md)) and `engineering-pm`, `review-dispatcher`, `principal-engineer` and `pr-contributor` follow it literally: exact label names, no invented labels or parents, `Playbook gap` reported instead of guessing. A rule per ticket type, for example:
+
+```markdown
+### Review follow-up
+- **File when:** a finding is Medium or above and not fixed in the PR. Low stays in the PR comment.
+- **Labels:** `backend`, the repo label, `review-follow-up`. Never `launch-dec15`.
+- **Placement:** backlog only, no sprint, unassigned. **Parent:** by area (table).
+- **Links:** ticket to PR.
+```
+
+Best practices, precedence rules and a worked example: [`docs/project-playbook.md`](docs/project-playbook.md).
 
 ## Install
 
@@ -79,7 +93,7 @@ Local, for development:
 claude --plugin-dir /path/to/allstar-team
 ```
 
-Or copy `agents/*.md` and `commands/*.md` into a project's `.claude/`. Copied agents run **review-only**: fix mode, `--fix <sha7>` and `/allstar-team:implement-fixes` need the plugin install (they run the plugin's own `scripts/`) plus `jq`. Copy `allstar-team.example.yml` to `.claude/allstar-team.yml` to tune output.
+Or copy `agents/*.md` and `commands/*.md` into a project's `.claude/`. Copied agents run **review-only**: fix mode, `--fix <sha7>` and `/allstar-team:implement-fixes` need the plugin install (they run the plugin's own `scripts/`) plus `jq`. Copy `allstar-team.example.yml` to `.claude/allstar-team.yml` to tune output, and `allstar-team.example.md` to `.claude/allstar-team.md` to describe your ticket process.
 
 ## Per-project setup
 

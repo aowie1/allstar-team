@@ -41,6 +41,10 @@ The agents are stack-neutral. They learn a project from its own docs. Copy the s
 - Commit style: {conventional commits | other}
 ```
 
+## Project playbook (optional)
+
+The block above covers the basics in a few lines. For real ticket rules (states, labels, sprint and backlog placement, parents, review follow-ups, links), copy `allstar-team.example.md` to `.claude/allstar-team.md` and fill in what applies. Agents read it before touching the tracker and take precedence from it over their defaults. Guide: `docs/project-playbook.md`.
+
 ## Output verbosity (optional)
 
 Agents default to `standard`. To change how much they write, copy `allstar-team.example.yml` to `.claude/allstar-team.yml` and set `output.verbosity` (`terse | standard | detailed`), per surface (`session`, `github`) or per agent. See `docs/output-formats.md`.

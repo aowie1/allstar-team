@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
-"""Copy the canonical blocks in docs/output-formats.md into every agent that carries them."""
+"""Copy the canonical blocks in docs/ into every agent that carries them."""
 import pathlib
 import re
 import sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
-spec = (root / "docs/output-formats.md").read_text()
+SPECS = {
+    "output-contract": "docs/output-formats.md",
+    "review-template": "docs/output-formats.md",
+    "project-playbook": "docs/project-playbook.md",
+}
 
 TARGETS = {
     "output-contract": sorted((root / "agents").glob("*.md")),
     "review-template": [root / "agents" / f"{n}.md" for n in
                         ("code-reviewer", "alignment-reviewer", "security-specialist", "review-dispatcher")],
+    "project-playbook": [root / "agents" / f"{n}.md" for n in
+                         ("engineering-pm", "review-dispatcher", "principal-engineer", "pr-contributor")],
 }
 
 def block(name, text):
@@ -19,9 +25,9 @@ def block(name, text):
 
 changed = 0
 for name, files in TARGETS.items():
-    canon = block(name, spec)
+    canon = block(name, (root / SPECS[name]).read_text())
     if canon is None:
-        sys.exit(f"canonical {name} block missing in docs/output-formats.md")
+        sys.exit(f"canonical {name} block missing in {SPECS[name]}")
     for f in files:
         s = f.read_text()
         if block(name, s) is None:

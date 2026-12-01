@@ -55,6 +55,8 @@ TAG_WRITE_FLAGS = {"-d", "--delete", "-a", "--annotate", "-s", "--sign", "-u", "
 SYMREF_READ_FLAGS = {"-q", "--quiet", "--short", "--recurse", "--no-recurse"}
 # Prefixes that run the next word as the command.
 WRAPPERS = {"time", "command", "exec", "nice"}
+# Shell reserved words that can stand in front of a command (`if git ...`, `do git ...`, `{ git ...`).
+KEYWORDS = {"!", "{", "if", "then", "elif", "else", "do", "while", "until"}
 ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.S)
 PUNCT = set("();<>|&\n")
 # The delimiter after `<<`: `EOF`, `-EOF`, ` 'EOF'`, `"EOF"`.
@@ -329,6 +331,8 @@ def check_bash(command, cwd):
                 # inline VAR=value prefixes, including ALLSTAR_ALLOW_PRIMARY (ignored)
                 if m.group(1) in ("GIT_DIR", "GIT_WORK_TREE") and m.group(2):
                     extra.append(m.group(2))
+                argv = argv[1:]
+            elif argv[0] in KEYWORDS:
                 argv = argv[1:]
             elif os.path.basename(argv[0]) in WRAPPERS:
                 nice = os.path.basename(argv[0]) == "nice"

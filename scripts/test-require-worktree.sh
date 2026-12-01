@@ -142,6 +142,16 @@ check "unparseable /usr/bin/git"      deny  Bash "$P" "/usr/bin/git commit -m \"
 check "unparseable /usr/local/bin/git" deny Bash "$P" "/usr/local/bin/git commit -m \"it's"
 check "unparseable after cd primary"  deny  Bash "$N" "cd $P && git commit -m \"it's"
 check "unparseable after cd -- 'primary'" deny Bash "$N" "cd -- '$P' && git commit -m \"it's"
+# Shell reserved words in front of git (code-reviewer F1, PR #16)
+check "if true; then git commit"      deny  Bash "$P" "if true; then git commit -m x; fi"
+check "if git commit; then"           deny  Bash "$P" "if git commit -m x; then echo ok; fi"
+check "for ...; do git add"           deny  Bash "$P" 'for f in a b; do git add $f; done'
+check "{ git commit; } 2>&1"          deny  Bash "$P" "{ git commit -m x; } 2>&1"
+check "! git commit"                  deny  Bash "$P" "! git commit -m x"
+check "until git commit; do"          deny  Bash "$P" "until git commit -m x; do :; done"
+check "f() { git commit; }; f"        deny  Bash "$P" "f() { git commit -m x; }; f"
+check "while ...; do git commit"      deny  Bash "$P" "while true; do git commit -m x; done"
+check "if ...; else git commit"       deny  Bash "$P" "if false; then :; else git commit -m x; fi"
 
 # Bash: allowed in the primary checkout
 check "git worktree add from primary" allow Bash "$P" "git worktree add -b x ../worktrees/x origin/main"
@@ -173,6 +183,14 @@ check "heredoc commit in linked"      allow Bash "$L" $'git commit -m "$(cat <<\
 check "odd-quote git log in linked"   allow Bash "$L" "git log --grep \"it's"
 check "here-string in linked"         allow Bash "$L" "git commit -F - <<<'msg'"
 check "unparseable after cd linked"   allow Bash "$N" "cd $L && git commit -m \"it's"
+check "if true; then git commit linked" allow Bash "$L" "if true; then git commit -m x; fi"
+check "if git commit; then linked"    allow Bash "$L" "if git commit -m x; then echo ok; fi"
+check "for ...; do git add linked"    allow Bash "$L" 'for f in a b; do git add $f; done'
+check "{ git commit; } 2>&1 linked"   allow Bash "$L" "{ git commit -m x; } 2>&1"
+check "! git commit linked"           allow Bash "$L" "! git commit -m x"
+check "until git commit; do linked"   allow Bash "$L" "until git commit -m x; do :; done"
+check "f() { git commit; }; f linked" allow Bash "$L" "f() { git commit -m x; }; f"
+check "if ...; then git status primary" allow Bash "$P" "if true; then git status; fi"
 
 # Escape hatch from the hook's own environment
 check "escape hatch in env: Edit"     allow Edit "$P" "$P/sub/file.txt" ALLSTAR_ALLOW_PRIMARY=1

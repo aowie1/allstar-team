@@ -50,6 +50,7 @@ The hook prevents accidents. It is not a security boundary. It inspects only Edi
 - an unparseable command whose session directory is not the primary checkout but that targets it with `git -C`, `--git-dir`/`--work-tree`, or a `GIT_DIR=`/`GIT_WORK_TREE=` prefix or `export`
 - `gh` commands other than the three listed above (merge policy belongs to the plugin hook, #10)
 - a primary checkout reached through `GIT_DIR`/`GIT_WORK_TREE` set in the environment the session was started with (only an inline prefix on the command is caught)
+- a shell variable assigned in the same command and used as a `cd`/`pushd` or `git -C` target (`R=<dir>; cd "$R"`): it is not resolved, so the session directory is checked instead
 
 ## Checks
 

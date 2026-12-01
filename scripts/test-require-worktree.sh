@@ -62,7 +62,7 @@ fail_open() {
   local label="$1" input="$2"; shift 2
   run "$input" "$@"
   if [ "$rc" -eq 0 ] && [ -z "$out" ] && [ "$(printf '%s\n' "$err" | grep -c '^require-worktree: disabled (')" = 1 ] \
-     && [ "$(printf '%s\n' "$err" | wc -l)" = 1 ]; then
+     && [ "$(printf '%s\n' "$err" | wc -l)" -eq 1 ]; then
     echo "ok   $label (fail open)"
   else
     fail "$label: rc=$rc out=$out err=$err"

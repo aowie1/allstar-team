@@ -113,7 +113,7 @@ valid_path() { # a repo-relative path with no glob, '.', '..', leading '-', cont
 
 is_bootstrap() { # test-bootstrap file names, never allowed through a glob (CR-F18)
   local b="${1##*/}"
-  b="${b,,}"
+  b="$(printf '%s' "$b" | tr '[:upper:]' '[:lower:]')"
   case "$b" in
     conftest.py | pytest.ini | jest.setup.* | jest.config.* | setuptests.* | vitest.setup.* | vitest.config.*) return 0 ;;
   esac
@@ -194,7 +194,7 @@ path_reason() { # path_reason <path>: print why the path is not allowed, nothing
   if [[ ! $p =~ ^[[:print:]]+$ ]]; then echo "control or non-ASCII byte in path"; return; fi
   if [[ $p == /* ]]; then echo "absolute path"; return; fi
   if [[ /$p/ == */../* || /$p/ == */./* ]]; then echo "'..' or '.' path component"; return; fi
-  lp="${p,,}"
+  lp="$(printf '%s' "$p" | tr '[:upper:]' '[:lower:]')"
   base="${lp##*/}"
   for d in "${owner_dirs[@]}"; do
     if [[ $lp == "$d"/* || $lp == */"$d"/* ]]; then echo "OWNER path"; return; fi

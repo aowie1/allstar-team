@@ -207,7 +207,7 @@ check_reason() {
   re='^[A-Za-z0-9 .,;:'\''()/_+=?!-]{1,200}$'
   [[ $s =~ $re ]] || check_fail "reason must be 1-200 characters from A-Z a-z 0-9 space and . , ; : ' ( ) / _ + = ? ! -"
   [[ $s =~ [A-Za-z0-9] ]] || check_fail "reason must contain a letter or digit"
-  low="${s,,}"
+  low="$(printf '%s' "$s" | tr '[:upper:]' '[:lower:]')" # bash 3.2 (macOS) has no case-folding expansion
   # CR-F7: tokens at a word start, with any run of separators inside them or before a colon.
   sep='[ _.-]*'
   tok="(^|[^a-z])(review${sep}only|confirm${sep}before${sep}fix|fix${sep}confirmed|apply${sep}findings|confirmed${sep}fix${sep}at|head${sep}branch|base${sep}branch|skip${sep}ids|output${sep}settings)"
@@ -222,7 +222,7 @@ check_reason() {
 }
 
 check_ids() {
-  local file="${1:-}" s p o ids=()
+  local file="${1:-}" s p o re ids=()
   if [[ -n $file ]]; then
     file="$(ffile "$file")"
     [[ -f $file ]] || check_fail "findings file not found"
@@ -231,7 +231,11 @@ check_ids() {
   fi
   read_stdin
   s="$(input_value)"
-  [[ $s =~ ^[A-Za-z0-9:,\ -]{1,1000}$ ]] || check_fail "ids may contain only letters, digits, ':', '-', ',' and spaces"
+  # No repeat count here: a count above 255 does not compile in bash on macOS (3.2), which would
+  # refuse every list. The length cap is its own check.
+  re='^[A-Za-z0-9:, -]+$'
+  [[ $s =~ $re ]] || check_fail "ids may contain only letters, digits, ':', '-', ',' and spaces"
+  [[ ${#s} -le 1000 ]] || check_fail "id list too long (at most 1000 characters)"
   [[ ! $s =~ ,[\ ]*$ ]] || check_fail "trailing comma in id list"
   IFS=',' read -ra parts <<<"$s"
   [[ ${#parts[@]} -gt 0 ]] || check_fail "no ids given"

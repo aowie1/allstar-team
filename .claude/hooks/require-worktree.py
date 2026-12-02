@@ -73,7 +73,11 @@ SHORT_CLUSTER = re.compile(r"-[A-Za-z]+")
 
 
 def git_dirs(path):
-    """Return (git_dir, common_dir) for the repo containing path, or None if not in a repo."""
+    """Return (git_dir, common_dir) for the repo containing path, or None if not in a repo.
+
+    Raises RuntimeError if git rev-parse fails for any reason other than "not a git
+    repository" (broken config, unsafe ownership, corrupt .git), or if git is older than 2.31.
+    """
     path = os.path.realpath(path)
     while not os.path.exists(path):
         parent = os.path.dirname(path)
@@ -94,7 +98,8 @@ def git_dirs(path):
         if "not a git repository" in r.stderr:
             return None
         # Broken config, unsafe ownership, corrupt .git: fail open loudly, not silently.
-        raise RuntimeError(f"git rev-parse failed in {path}: {r.stderr.strip()}")
+        first = (r.stderr.strip().split("\n") or [""])[0][:200]
+        raise RuntimeError(f"git rev-parse failed in {path}: {first}")
     lines = r.stdout.split("\n")
     if len(lines) < 2:
         return None
@@ -310,8 +315,11 @@ def segments(command):
 def check_bash(command, cwd):
     """Return (root, command) for the first denied command, or None.
 
-    command is None when the whole command could not be parsed.
+    command is None when the whole command could not be parsed. A target whose
+    rev-parse fails does not stop the other targets being checked: any deny wins,
+    and only if nothing is denied is the first such error raised (fail open).
     """
+    errors = []
     try:
         segs = list(segments(command))
     except ValueError:
@@ -327,9 +335,11 @@ def check_bash(command, cwd):
             if d != "-":
                 dirs.append(resolve(dirs[-1], d))
         for d in dirs:
-            root = primary_root(d)
+            root = checked_root(d, errors)
             if root:
                 return root, None  # main() words the reason for this case
+        if errors:
+            raise errors[0]
         return None
     exported = []  # GIT_DIR/GIT_WORK_TREE values from `export`, seen by later segments
     for argv in segs:
@@ -371,14 +381,25 @@ def check_bash(command, cwd):
             targets += [resolve(cwd, d) for d in extra]
             unsafe = unsafe or bool(extra)
             for target in targets:
-                root = primary_root(target)
+                root = checked_root(target, errors)
                 if root and not git_allowed(argv[1:], unsafe, sub, rest):
                     return root, " ".join(argv)
         elif prog == "gh" and gh_denied(argv[1:]):
-            root = primary_root(cwd)
+            root = checked_root(cwd, errors)
             if root:
                 return root, " ".join(argv)
+    if errors:
+        raise errors[0]
     return None
+
+
+def checked_root(path, errors):
+    """primary_root(path), but a RuntimeError is recorded in errors and None returned."""
+    try:
+        return primary_root(path)
+    except RuntimeError as e:
+        errors.append(e)
+        return None
 
 
 def deny(reason):
@@ -426,6 +447,7 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception as e:  # fail open: never block work because the guard itself broke
-        reason = f"{type(e).__name__}: {e}".replace("\n", " ")
+        # One line, with control and non-ASCII characters escaped.
+        reason = f"{type(e).__name__}: {e}".encode("unicode_escape").decode("ascii")
         print(f"require-worktree: disabled ({reason})", file=sys.stderr)
         sys.exit(0)

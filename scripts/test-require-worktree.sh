@@ -2,11 +2,23 @@
 # Feed PreToolUse hook-input fixtures to .claude/hooks/require-worktree.py and check each decision.
 set -euo pipefail
 
+# Isolate from the caller: no GIT_* variables (GIT_DIR, GIT_WORK_TREE, ...) may redirect the
+# fixture git to another repo.
+for v in $(compgen -e | grep '^GIT_' || true); do unset "$v"; done
+
 root="$(cd "$(dirname "$0")/.." && pwd)"
 hook="$root/.claude/hooks/require-worktree.py"
-py="$(command -v python3)"
+# The real interpreter, resolved before HOME is faked below (pyenv/asdf shims need the real HOME).
+py="$(python3 -c 'import sys; print(sys.executable)')"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/require-worktree.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
+
+# Isolate from the caller's global and system git config. The hook drops GIT_* from its own
+# git's environment, so only HOME/XDG_CONFIG_HOME isolate it. (GIT_CONFIG_GLOBAL needs git 2.32.)
+mkdir -p "$tmp/home/.config" "$tmp/pybin"
+export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/home/.config" GIT_CONFIG_NOSYSTEM=1
+# `python3` for the settings.json command, pointing at the interpreter resolved above.
+ln -s "$py" "$tmp/pybin/python3"
 
 g() { git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false "$@" >/dev/null 2>&1; }
 
@@ -24,16 +36,26 @@ mkdir -p "$tmp/norepo" "$tmp/nobin" "$tmp/oldgit"
 printf '#!/bin/sh\nprintf "%%s\\n" --path-format=absolute .git .git\n' > "$tmp/oldgit/git"
 chmod +x "$tmp/oldgit/git"
 ln -s "$primary" "$tmp/link"
+# A primary checkout whose .git/config cannot be parsed.
+g init -q -b main "$tmp/badconfig"
+printf '[core\n' > "$tmp/badconfig/.git/config"
 P="$primary" L="$tmp/linked" N="$tmp/norepo"
 
 fails=0
 fail() { echo "FAIL $1"; fails=$((fails + 1)); }
 
-# run <stdin> [env...]: sets out, err, rc
+# run <stdin> [env...]: sets out, err, rc. Runs the hook directly, or, when $wired is set,
+# that settings.json command string through sh -c as Claude Code would.
+wired=""
 run() {
   local input="$1"; shift
   rc=0
-  out="$(printf '%s' "$input" | env -u ALLSTAR_ALLOW_PRIMARY "$@" "$py" "$hook" 2>"$tmp/err")" || rc=$?
+  if [ -n "$wired" ]; then
+    out="$(printf '%s' "$input" | env -u ALLSTAR_ALLOW_PRIMARY CLAUDE_PROJECT_DIR="$root" \
+      PATH="$tmp/pybin:$PATH" "$@" sh -c "$wired" 2>"$tmp/err")" || rc=$?
+  else
+    out="$(printf '%s' "$input" | env -u ALLSTAR_ALLOW_PRIMARY "$@" "$py" "$hook" 2>"$tmp/err")" || rc=$?
+  fi
   err="$(cat "$tmp/err")"
 }
 
@@ -200,6 +222,38 @@ check "escape hatch in env: commit"   allow Bash "$P" "git commit -m x" ALLSTAR_
 fail_open "malformed stdin" "not json"
 fail_open "git missing" '{"tool_name":"Edit","cwd":"/","tool_input":{"file_path":"'"$P"'/sub/file.txt"}}' PATH="$tmp/nobin"
 fail_open "git older than 2.31" '{"tool_name":"Edit","cwd":"/","tool_input":{"file_path":"'"$P"'/sub/file.txt"}}' PATH="$tmp/oldgit"
+fail_open "invalid .git/config" '{"tool_name":"Edit","cwd":"/","tool_input":{"file_path":"'"$tmp"'/badconfig/x.txt"}}'
+
+# Wiring: .claude/settings.json must run the hook on PreToolUse for Edit, Write, NotebookEdit
+# and Bash. Each matching command is run exactly as written, through sh -c.
+settings="$root/.claude/settings.json"
+if "$py" -I -c '
+import json, re, sys
+tools = ("Edit", "Write", "NotebookEdit", "Bash")
+def covers(m):
+    if m in (None, "", "*"):
+        return True
+    try:
+        return all(re.fullmatch(m, t) for t in tools)
+    except (re.error, TypeError):
+        return False
+with open(sys.argv[1]) as f:
+    entries = ((json.load(f).get("hooks") or {}).get("PreToolUse")) or []
+cmds = [h["command"] for e in entries if isinstance(e, dict) and covers(e.get("matcher"))
+        for h in e.get("hooks") or []
+        if isinstance(h, dict) and h.get("type") == "command" and h.get("command")]
+if not cmds:
+    sys.exit(1)
+sys.stdout.write("".join(c + "\0" for c in cmds))
+' "$settings" > "$tmp/wired" 2>/dev/null; then
+  while IFS= read -r -d '' wired; do
+    check "settings.json hook: primary Edit"  deny  Edit "$N" "$P/sub/file.txt"
+    check "settings.json hook: linked Edit"   allow Edit "$N" "$L/sub/file.txt"
+  done < "$tmp/wired"
+  wired=""
+else
+  fail "settings.json: no PreToolUse hook command whose matcher covers Edit, Write, NotebookEdit and Bash"
+fi
 
 if [ "$fails" -ne 0 ]; then
   echo "$fails failure(s)"; exit 1

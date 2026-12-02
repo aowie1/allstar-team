@@ -13,7 +13,9 @@ known gaps.
 Reads the hook input JSON on stdin. To deny, prints a PreToolUse
 permissionDecision of "deny" and exits 0. Otherwise prints nothing and exits 0,
 so the normal permission flow applies. On any internal error it fails open:
-one stderr line, exit 0. Needs git >= 2.31 (rev-parse --path-format).
+one stderr line, exit 0. That includes git rev-parse failing for a reason other
+than "not a git repository" (broken git config, unsafe ownership, corrupt .git).
+Needs git >= 2.31 (rev-parse --path-format).
 
 If the heredoc scanner (strip_heredocs) causes trouble again, the fallback is to
 remove heredoc stripping and accept false denies in the primary checkout, not to
@@ -81,13 +83,20 @@ def git_dirs(path):
     if not os.path.isdir(path):
         path = os.path.dirname(path)
     # Drop every GIT_* variable so the session's environment cannot redirect detection.
+    # LC_ALL=C keeps git's messages in English for the stderr match below.
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["LC_ALL"] = "C"
     r = subprocess.run(
         ["git", "-C", path, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
         capture_output=True, text=True, env=env,
     )
+    if r.returncode != 0:
+        if "not a git repository" in r.stderr:
+            return None
+        # Broken config, unsafe ownership, corrupt .git: fail open loudly, not silently.
+        raise RuntimeError(f"git rev-parse failed in {path}: {r.stderr.strip()}")
     lines = r.stdout.split("\n")
-    if r.returncode != 0 or len(lines) < 2:
+    if len(lines) < 2:
         return None
     if not (os.path.isabs(lines[0]) and os.path.isabs(lines[1])):
         # git < 2.31 echoes the unknown --path-format option and exits 0.

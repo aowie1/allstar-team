@@ -144,7 +144,7 @@ For each candidate reviewer decide **dispatch / skip** with a one-line reason ti
 - `security-specialist`: auth, sessions, middleware, permission checks, route handlers, webhooks, tokens, new or upgraded dependencies, environment or secret handling, CORS, cookies, security headers, crypto, anything labeled security or payments.
 - `system-design-architect`: new top-level modules or services, a new dependency or integration, changes spanning three or more areas, money-handling flows, data-consistency invariants, any ADR in the diff.
 - `qa-specialist`: e2e, load or CI test config changed, shared test infrastructure (fixtures, seeds, runners) changed, or a flaky-test fix.
-- `test-quality-reviewer`: the diff adds or changes tests for non-trivial logic, or changes non-trivial logic with no test change; skip cosmetic test edits. It judges whether the tests would catch a regression in the changed code.
+- `test-quality-reviewer`: the diff adds or changes tests for non-trivial logic, removes or skips tests, or changes non-trivial logic with no test change; skip cosmetic test edits. It judges whether the tests would catch a regression in the changed code and flags flaky patterns in new or changed tests, while `qa-specialist` reviews flaky-test fixes and their root causes.
 - `documentation-specialist`: substantive ADR, design doc, runbook, `CLAUDE.md` or README content.
 - **Installed domain specialists** (database, backend, frontend, infra, or whatever `/agents` lists): dispatch the one whose area the diff touches materially: migrations and schema, substantive server logic, new or reworked UI, workflows and deploy config. Skip cosmetic one-liners; the code reviewer covers them.
 
@@ -282,7 +282,7 @@ Keep one living tracker comment on the issue (marker `<!-- agent: review-dispatc
 |---|---|
 | Typo and README tweak | alignment + documentation-specialist |
 | Styling change plus a test | code + alignment (cosmetic test edit, no test-quality) |
-| New branch in pricing logic plus unit tests | code, alignment, test-quality |
+| New branch in pagination logic plus unit tests | code, alignment, test-quality |
 | New payments route + migration, issue labeled payments | code, alignment, security, architect, database specialist if installed |
 | Webhook handler fix | code, alignment, security, architect (not the implementer) |
 | CI workflow adds a service | code, alignment, infra specialist if installed (+ security if secrets or permissions changed) |

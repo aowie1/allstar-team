@@ -2,11 +2,23 @@
 # Feed PreToolUse hook-input fixtures to .claude/hooks/require-worktree.py and check each decision.
 set -euo pipefail
 
+# Isolate from the caller: no GIT_* variables (GIT_DIR, GIT_WORK_TREE, ...) may redirect the
+# fixture git to another repo.
+for v in $(compgen -e | grep '^GIT_' || true); do unset "$v"; done
+
 root="$(cd "$(dirname "$0")/.." && pwd)"
 hook="$root/.claude/hooks/require-worktree.py"
-py="$(command -v python3)"
+# The real interpreter, resolved before HOME is faked below (pyenv/asdf shims need the real HOME).
+py="$(python3 -c 'import sys; print(sys.executable)')"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/require-worktree.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
+
+# Isolate from the caller's global and system git config. The hook drops GIT_* from its own
+# git's environment, so only HOME/XDG_CONFIG_HOME isolate it. (GIT_CONFIG_GLOBAL needs git 2.32.)
+mkdir -p "$tmp/home/.config" "$tmp/pybin"
+export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/home/.config" GIT_CONFIG_NOSYSTEM=1
+# `python3` for the settings.json command, pointing at the interpreter resolved above.
+ln -s "$py" "$tmp/pybin/python3"
 
 g() { git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false "$@" >/dev/null 2>&1; }
 
@@ -24,24 +36,39 @@ mkdir -p "$tmp/norepo" "$tmp/nobin" "$tmp/oldgit"
 printf '#!/bin/sh\nprintf "%%s\\n" --path-format=absolute .git .git\n' > "$tmp/oldgit/git"
 chmod +x "$tmp/oldgit/git"
 ln -s "$primary" "$tmp/link"
+# A primary checkout whose .git/config cannot be parsed.
+g init -q -b main "$tmp/badconfig"
+printf '[core\n' > "$tmp/badconfig/.git/config"
 P="$primary" L="$tmp/linked" N="$tmp/norepo"
 
 fails=0
 fail() { echo "FAIL $1"; fails=$((fails + 1)); }
 
-# run <stdin> [env...]: sets out, err, rc
+# run <stdin> [env...]: sets out, err, rc. Runs the hook directly, or, when $wired is set,
+# that settings.json command string through sh -c as Claude Code would.
+wired=""
 run() {
   local input="$1"; shift
   rc=0
-  out="$(printf '%s' "$input" | env -u ALLSTAR_ALLOW_PRIMARY "$@" "$py" "$hook" 2>"$tmp/err")" || rc=$?
+  if [ -n "$wired" ]; then
+    out="$(printf '%s' "$input" | env -u ALLSTAR_ALLOW_PRIMARY CLAUDE_PROJECT_DIR="$root" \
+      PATH="$tmp/pybin:$PATH" "$@" sh -c "$wired" 2>"$tmp/err")" || rc=$?
+  else
+    out="$(printf '%s' "$input" | env -u ALLSTAR_ALLOW_PRIMARY "$@" "$py" "$hook" 2>"$tmp/err")" || rc=$?
+  fi
   err="$(cat "$tmp/err")"
+}
+
+# hook_input <tool> <cwd> <file_path-or-command>: prints the hook-input JSON
+hook_input() {
+  "$py" -c 'import json,sys; t,c,a=sys.argv[1:]; k={"Bash":"command","NotebookEdit":"notebook_path"}.get(t,"file_path"); print(json.dumps({"hook_event_name":"PreToolUse","tool_name":t,"cwd":c,"tool_input":{k:a}}))' "$@"
 }
 
 # check <label> <allow|deny> <tool> <cwd> <file_path-or-command> [env...]
 check() {
   local label="$1" want="$2" tool="$3" cwd="$4" arg="$5"; shift 5
   local input
-  input="$("$py" -c 'import json,sys; t,c,a=sys.argv[1:]; k={"Bash":"command","NotebookEdit":"notebook_path"}.get(t,"file_path"); print(json.dumps({"hook_event_name":"PreToolUse","tool_name":t,"cwd":c,"tool_input":{k:a}}))' "$tool" "$cwd" "$arg")"
+  input="$(hook_input "$tool" "$cwd" "$arg")"
   run "$input" "$@"
   if [ "$rc" -ne 0 ] || [ -n "$err" ]; then fail "$label: exit $rc, stderr: $err"; return; fi
   if [ "$want" = allow ]; then
@@ -200,6 +227,54 @@ check "escape hatch in env: commit"   allow Bash "$P" "git commit -m x" ALLSTAR_
 fail_open "malformed stdin" "not json"
 fail_open "git missing" '{"tool_name":"Edit","cwd":"/","tool_input":{"file_path":"'"$P"'/sub/file.txt"}}' PATH="$tmp/nobin"
 fail_open "git older than 2.31" '{"tool_name":"Edit","cwd":"/","tool_input":{"file_path":"'"$P"'/sub/file.txt"}}' PATH="$tmp/oldgit"
+fail_open "invalid .git/config" '{"tool_name":"Edit","cwd":"/","tool_input":{"file_path":"'"$tmp"'/badconfig/x.txt"}}'
+# A broken target must not stop the other targets being checked (any deny wins).
+B="$tmp/badconfig"
+check "broken -C target; commit in primary" deny Bash "$P" "git -C $B status; git commit -m x"
+check "cd broken; git -C primary commit"     deny Bash "$N" "cd $B && git status && git -C $P commit -m x"
+check "unparseable: broken cwd, cd primary"  deny Bash "$B" "cd $P && git commit -m \"it's"
+fail_open "only broken targets in a chain" "$(hook_input Bash "$N" "git -C $B status; cd $B && git log -1")"
+
+# Wiring: .claude/settings.json must run the hook on PreToolUse for Edit, Write, NotebookEdit
+# and Bash. Each matching command is run exactly as written, through sh -c.
+settings="$root/.claude/settings.json"
+wrc=0
+"$py" -I -c '
+import json, re, sys
+tools = ("Edit", "Write", "NotebookEdit", "Bash")
+def covers(m):
+    if m in (None, "", "*"):
+        return True
+    try:
+        return all(re.fullmatch(m, t) for t in tools)
+    except (re.error, TypeError):
+        return False
+try:
+    with open(sys.argv[1]) as f:
+        s = json.load(f)
+except (OSError, ValueError) as e:
+    sys.stderr.write(f"{type(e).__name__}: {e}")
+    sys.exit(2)
+hooks = s.get("hooks") if isinstance(s, dict) else None
+entries = (hooks.get("PreToolUse") if isinstance(hooks, dict) else None) or []
+cmds = [h["command"] for e in entries if isinstance(e, dict) and covers(e.get("matcher"))
+        for h in e.get("hooks") or []
+        if isinstance(h, dict) and h.get("type") == "command" and h.get("command")]
+if not cmds:
+    sys.exit(1)
+sys.stdout.write("".join(c + "\0" for c in cmds))
+' "$settings" > "$tmp/wired" 2>"$tmp/wired.err" || wrc=$?
+if [ "$wrc" -eq 0 ]; then
+  while IFS= read -r -d '' wired; do
+    check "settings.json hook: primary Edit"  deny  Edit "$N" "$P/sub/file.txt"
+    check "settings.json hook: linked Edit"   allow Edit "$N" "$L/sub/file.txt"
+  done < "$tmp/wired"
+  wired=""
+elif [ "$wrc" -eq 1 ]; then
+  fail "settings.json: no PreToolUse hook command whose matcher covers Edit, Write, NotebookEdit and Bash"
+else
+  fail "settings.json: cannot read or parse $settings (exit $wrc): $(cat "$tmp/wired.err")"
+fi
 
 if [ "$fails" -ne 0 ]; then
   echo "$fails failure(s)"; exit 1

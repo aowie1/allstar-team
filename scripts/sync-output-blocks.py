@@ -9,6 +9,7 @@ SPECS = {
     "output-contract": "docs/output-formats.md",
     "review-template": "docs/output-formats.md",
     "project-playbook": "docs/project-playbook.md",
+    "held-grammar": "docs/output-formats.md",
 }
 
 TARGETS = {
@@ -17,6 +18,7 @@ TARGETS = {
                         ("code-reviewer", "alignment-reviewer", "security-specialist", "review-dispatcher")],
     "project-playbook": [root / "agents" / f"{n}.md" for n in
                          ("engineering-pm", "review-dispatcher", "principal-engineer", "pr-contributor")],
+    "held-grammar": [root / "agents" / "review-dispatcher.md"],
 }
 
 def block(name, text):

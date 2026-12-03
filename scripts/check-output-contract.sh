@@ -34,6 +34,8 @@ check project-playbook project-playbook.md \
   "$root/agents/review-dispatcher.md" \
   "$root/agents/principal-engineer.md" \
   "$root/agents/pr-contributor.md"
+check held-grammar output-formats.md \
+  "$root/agents/review-dispatcher.md"
 
 [ "$fail" -eq 0 ] && echo "ok: shared blocks match docs/"
 exit "$fail"

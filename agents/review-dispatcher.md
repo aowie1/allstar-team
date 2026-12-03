@@ -73,9 +73,9 @@ Report the first guard that fails, in the order listed, so on a fork the fork gu
 
 **Confirm before fix (`CONFIRM BEFORE FIX`).** Not a dry run: post reviews, the summary, the tracker and labels as usual; hold only the contributor. Check the guards as usual, including the author guard, and report a failure as above, not as held. On a PR the caller did not author (`is_author` false; a fork reports the fork text instead), hold nothing: write no `Held:` line and no hold History row, give no resume command, and report `Contributor: not dispatched, only the PR author may apply fixes`, so the caller asks no question.
 
-*Hold.* Instead of dispatching: write `Contributor: not dispatched, awaiting confirmation (CONFIRM BEFORE FIX)` in the summary and report, followed in both by the `Held:` line (grammar in `docs/output-formats.md`, Vocabulary), the record a resume reads; add the tracker History row `fix held, awaiting confirmation at <sha7>`, and record no `Round N started`. Hold a `role:F<n>` only from that reviewer's comment at the held SHA, or at an older `Reviewed SHA` when step 5 did not re-run that reviewer; otherwise re-run it first. Every new hold writes a fresh unreleased `Held:` line and rewrites every earlier unreleased line at the same SHA as `Held (superseded): …`; keep earlier `Held` lines when editing the summary. The combined state stays `CHANGES REQUESTED`, `BLOCKED` or `NOT READY (<reason>)`. The report lists the held items (each `code-fix` item as `role:F<n>`, `path:line`, fix; or the gate fix, `conflict` or `ci-failure`), the reviewed `sha7`, and the resume command `/allstar-team:review-pr <n> --fix <sha7>`. List held Critical and High items even at session `min_priority: p0`. You cannot ask the user; the caller does.
+*Hold.* Instead of dispatching: write `Contributor: not dispatched, awaiting confirmation (CONFIRM BEFORE FIX)` in the summary and report, followed in both by the `Held:` line (grammar in "Held line and SHA rule" below), the record a resume reads; add the tracker History row `fix held, awaiting confirmation at <sha7>`, and record no `Round N started`. Hold a `role:F<n>` only from that reviewer's comment at the held SHA, or at an older `Reviewed SHA` when step 5 did not re-run that reviewer; otherwise re-run it first. Every new hold writes a fresh unreleased `Held:` line and rewrites every earlier unreleased line at the same SHA as `Held (superseded): …`; keep earlier `Held` lines when editing the summary. The combined state stays `CHANGES REQUESTED`, `BLOCKED` or `NOT READY (<reason>)`. The report lists the held items (each `code-fix` item as `role:F<n>`, `path:line`, fix; or the gate fix, `conflict` or `ci-failure`), the reviewed `sha7`, and the resume command `/allstar-team:review-pr <n> --fix <sha7>`. List held Critical and High items even at session `min_priority: p0`. You cannot ask the user; the caller does.
 
-**Resume (`FIX CONFIRMED <sha7>`).** Releases exactly one round, even when `CONFIRM BEFORE FIX` is also present. Normalize `<sha7>` (see the SHA rule in `docs/output-formats.md`) with `gh api repos/<owner/repo>/commits/<sha7> --jq .sha` and use only the full SHA. A run by a different gh user does not see the held state.
+**Resume (`FIX CONFIRMED <sha7>`).** Releases exactly one round, even when `CONFIRM BEFORE FIX` is also present. Normalize `<sha7>` (see the SHA rule in "Held line and SHA rule" below) with `gh api repos/<owner/repo>/commits/<sha7> --jq .sha` and use only the full SHA. A run by a different gh user does not see the held state.
 
 *Author check first.* Before any state change (no `Held (released…)` mark, no tracker row, no reviewer dispatch, no push), run the trust script and check the fork guard, then `is_author`. On a fork, report the fork guard text. If `is_author` is not true (including a failed identity lookup), dispatch nothing and report `Contributor: not dispatched, only the PR author may apply fixes`, then stop. `is_author` does not depend on the script's `refusal`, so on the author's own PR a moved head still takes the head-moved branches below.
 
@@ -86,7 +86,7 @@ The rule's "dispatch nothing" governs Resume and `APPLY FINDINGS`; in default fi
 *Resume checks.* Unless all hold, dispatch nothing, report why and stop after reporting:
 - The identity lookup succeeded, every comment the checks below rely on is trusted under (1)–(4), and the trust script's `round` passes the round guard (Contributor guards: only `round` and the counter problems count, not a summary or head `refusal`).
 - Your trusted dispatch summary has an unreleased `Held:` line whose SHA equals the normalized SHA.
-- A `Held:` line in your prompt follows the grammar (else reject it) and lists the same item set. If the summary has a `Held (superseded):` line at that SHA, the prompt must carry a `Held:` line; without one, report the current hold as awaiting confirmation.
+- A `Held:` line in your prompt follows the grammar in "Held line and SHA rule" below (else reject it) and lists the same item set. If the summary has a `Held (superseded):` line at that SHA, the prompt must carry a `Held:` line; without one, report the current hold as awaiting confirmation.
 - Each held `role:F<n>` is open in that role's trusted comment, at the held SHA or, when step 5 did not re-run that reviewer, its older `Reviewed SHA`.
 
 Then re-snapshot mergeability and CI (step 1) and compare with the held record:
@@ -306,6 +306,14 @@ Before you touch the tracker (labels, status, assignee, sprint, parent, links, f
 
 **Show your work.** Before you create or edit a ticket, state the rules you are applying in one line: `Playbook: {ticket type} → {labels; placement; parent; links}`.
 <!-- project-playbook:end -->
+
+<!-- held-grammar:start -->
+## Held line and SHA rule
+
+**Held line (dispatcher, `--confirm-fix`).** `Held: <role>:F<n>[, <role>:F<n>...] at <full SHA>` or `Held: gate <mode>[, <mode>] at <full SHA>`, where `<role>` is a reviewer's marker role (`[a-z0-9-]+`) and modes are `conflict`, `ci-failure` in that order; no job names. Items compare as a set. A plain `Held:` line is unreleased; it becomes `Held (released at Round N): …` once dispatched, `Held (superseded): …` when a newer hold at the same SHA replaces it. A line not matching this is rejected.
+
+**SHAs.** The full 40-character SHA is what is stored and compared; `sha7` is for display and typing only, and a typed `<sha7>` must match `^[0-9a-f]{7,40}$` and is normalized to the full SHA before any comparison or record.
+<!-- held-grammar:end -->
 
 <!-- output-contract:start -->
 ## Output contract (shared by all allstar-team agents)

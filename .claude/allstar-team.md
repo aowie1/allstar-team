@@ -61,7 +61,7 @@ Non-blocking findings from PR review that are worth doing later.
 - **Branches:** `{agent}/{short-desc}`
 - **Commits:** conventional commits (`feat:`, `fix:`, `docs:`)
 - **PR body:** `Closes #N`, summary, test plan with gate evidence
-- **PR opened by:** the user. `engineering-pm` prepares the PR and returns it as ready; it does not open it.
+- **PR opened by:** `engineering-pm` after dual review passes (code-reviewer and alignment-reviewer both APPROVE at the pushed head). It opens the PR, but never merges, approves or closes it.
 
 ## Never
 

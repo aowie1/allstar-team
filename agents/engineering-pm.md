@@ -35,6 +35,7 @@ From this plugin:
 - `documentation-specialist`: PRDs, TRDs, ADRs, runbooks, `CLAUDE.md`.
 - `code-reviewer`: narrow review (bugs, security, types, conventions). Always paired with `alignment-reviewer`.
 - `alignment-reviewer`: broad review (scope, roadmap fit, patterns, naming).
+- `test-quality-reviewer`: reviews whether a diff's tests would catch a regression (read-only).
 - `review-dispatcher`: triages a PR and runs the right reviewers.
 - `pr-contributor`: unblocks an existing PR (conflicts, red gates, review feedback).
 

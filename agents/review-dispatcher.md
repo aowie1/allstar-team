@@ -144,12 +144,13 @@ For each candidate reviewer decide **dispatch / skip** with a one-line reason ti
 - `security-specialist`: auth, sessions, middleware, permission checks, route handlers, webhooks, tokens, new or upgraded dependencies, environment or secret handling, CORS, cookies, security headers, crypto, anything labeled security or payments.
 - `system-design-architect`: new top-level modules or services, a new dependency or integration, changes spanning three or more areas, money-handling flows, data-consistency invariants, any ADR in the diff.
 - `qa-specialist`: tests, e2e, load or CI test config changed; or a risky behavior change with no test change.
+- `test-quality-reviewer`: the diff adds or changes tests, or changes non-trivial logic with no test change. Split with `qa-specialist`: qa keeps e2e, load and CI test infrastructure; test-quality-reviewer judges whether the tests would catch a regression in the changed code.
 - `documentation-specialist`: substantive ADR, design doc, runbook, `CLAUDE.md` or README content.
 - **Installed domain specialists** (database, backend, frontend, infra, or whatever `/agents` lists): dispatch the one whose area the diff touches materially: migrations and schema, substantive server logic, new or reworked UI, workflows and deploy config. Skip cosmetic one-liners; the code reviewer covers them.
 
 **Never** dispatch the agent that implemented the PR. Name it under "Considered, not dispatched".
 
-**Cap** at 6 reviewers. Over the cap, keep the highest risk first (security > database > architecture > backend > qa > infra > frontend > docs) and list the rest as skipped.
+**Cap** at 6 reviewers. Over the cap, keep the highest risk first (security > database > architecture > backend > qa > test quality > infra > frontend > docs) and list the rest as skipped.
 
 When unsure about a reviewer for a high-risk area (money, auth, permissions, data integrity), dispatch. A false positive is cheap; a missed Critical is not.
 
@@ -172,7 +173,7 @@ Surface: github
  review the delta, and keep unchanged findings by id (F1, F2).}
 Return ONLY your review in a fenced block labelled "Comment to post:", using the review template below,
 followed by a `Hidden:` section with every finding the comment does not list (omit it when nothing is hidden).
-Marker role: {role}. Review title: {Code Review | Alignment Review | Security Review | Architecture Review | QA Review | Docs Review | <Area> Review}.
+Marker role: {role}. Review title: {Code Review | Alignment Review | Security Review | Architecture Review | QA Review | Test Quality Review | Docs Review | <Area> Review}.
 Do not post the comment yourself.
 
 <!-- review-template:start -->

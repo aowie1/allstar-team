@@ -14,6 +14,7 @@ Portable Claude Code agent roles. Stack-neutral: each agent reads the host proje
 | `alignment-reviewer` | opus | Scope, roadmap, architecture and naming fit |
 | `principal-engineer` | opus | Technical gate on an issue before implementation |
 | `qa-specialist` | sonnet | Tests, flaky-test root causes, load scenarios |
+| `test-quality-reviewer` | opus | Whether a diff's tests would catch a regression in the changed code (read-only) |
 | `documentation-specialist` | sonnet | PRDs, TRDs, ADRs, runbooks, CLAUDE.md |
 | `system-design-architect` | opus | System design and architecture review |
 | `security-specialist` | opus | Threat models and security review (read-only) |

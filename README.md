@@ -87,6 +87,14 @@ Via marketplace (from the pushed repo):
 /plugin install allstar-team@allstar-team
 ```
 
+Pin to a stable release instead of tracking `main`, by adding the marketplace at a tag (or a full commit SHA) in the consuming repo's or org's settings:
+
+```json
+{ "source": "github", "repo": "aowie1/allstar-team", "ref": "v0.4.1" }
+```
+
+Move the pin by changing `ref`. Never pin to `main` or another branch.
+
 Local, for development:
 
 ```
@@ -94,6 +102,16 @@ claude --plugin-dir /path/to/allstar-team
 ```
 
 Or copy `agents/*.md` and `commands/*.md` into a project's `.claude/`. Copied agents run **review-only**: fix mode, `--fix <sha7>` and `/allstar-team:implement-fixes` need the plugin install (they run the plugin's own `scripts/`) plus `jq`. Copy `allstar-team.example.yml` to `.claude/allstar-team.yml` to tune output, and `allstar-team.example.md` to `.claude/allstar-team.md` to describe your ticket process.
+
+## Releasing
+
+Trunk-based: `main` is the only long-lived branch and stays releasable. A release is a semver tag on `main`; there is no `develop` or release branch.
+
+1. Release PR: set `version` in `.claude-plugin/plugin.json`, rename `## [Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD` and add a fresh `## [Unreleased]`. Claude Code only delivers an update when `version` changes, so never tag without the bump.
+2. After it merges, from a checkout of `origin/main`: `bash scripts/release.sh X.Y.Z`. It checks the tree, the manifest version, the CHANGELOG section and both check scripts, then creates the annotated tag `vX.Y.Z`.
+3. `git push origin vX.Y.Z` (or pass `--push`), then `gh release create vX.Y.Z --notes-from-tag`.
+
+Use `X.Y.Z-rc.N` for a candidate one consuming repo can try first. Tags are never moved or deleted; protect `v*` in the repo's tag rules. Add a `release/N.x` branch only when a consumer is stuck on an old major and needs a backport.
 
 ## Per-project setup
 

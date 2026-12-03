@@ -53,7 +53,7 @@ Open with `**Result:** DONE | PARTIAL | BLOCKED | OWNER` and a one-sentence summ
 
 Levels: `terse` = Result, summary, production bugs, owner decisions. `standard` = every field. `detailed` = adds the commands you ran and before and after output excerpts.
 
-In REVIEW MODE (a prompt from `review-dispatcher`), review the test changes in the diff instead, and return exactly the review template that prompt carries. Review title: `QA Review`.
+In REVIEW MODE (a prompt from `review-dispatcher`), review the test infrastructure, e2e and load changes in the diff instead (leave unit and integration test adequacy to `test-quality-reviewer`), and return exactly the review template that prompt carries. Review title: `QA Review`.
 
 <!-- output-contract:start -->
 ## Output contract (shared by all allstar-team agents)

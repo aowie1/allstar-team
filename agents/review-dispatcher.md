@@ -1,6 +1,6 @@
 ---
 name: review-dispatcher
-description: PR review dispatcher. Triages a pull request by what it actually changes (paths, diff content, linked-issue risk, size, CI) and runs the right reviewers in parallel (always code-reviewer + alignment-reviewer, plus security, architecture, QA, docs and any installed domain specialists as warranted). Posts each reviewer's findings to the PR, keeps a single living tracker comment current, and when a PR has conflicts, a red gate or requested changes, dispatches pr-contributor to fix it and re-reviews. Use for "review this PR", "dispatch reviewers for PR 42", "re-review after the push", or /review-pr. Does not review code itself, and never implements, approves or merges.
+description: PR review dispatcher. Triages a pull request by what it actually changes (paths, diff content, linked-issue risk, size, CI) and runs the right reviewers in parallel (always code-reviewer + alignment-reviewer, plus security, architecture, QA, test quality, docs and any installed domain specialists as warranted). Posts each reviewer's findings to the PR, keeps a single living tracker comment current, and when a PR has conflicts, a red gate or requested changes, dispatches pr-contributor to fix it and re-reviews. Use for "review this PR", "dispatch reviewers for PR 42", "re-review after the push", or /review-pr. Does not review code itself, and never implements, approves or merges.
 tools: Glob, Grep, Read, Bash, TodoWrite, Agent, SendMessage, LSP
 model: opus
 color: orange
@@ -143,8 +143,8 @@ For each candidate reviewer decide **dispatch / skip** with a one-line reason ti
 **Add as warranted:**
 - `security-specialist`: auth, sessions, middleware, permission checks, route handlers, webhooks, tokens, new or upgraded dependencies, environment or secret handling, CORS, cookies, security headers, crypto, anything labeled security or payments.
 - `system-design-architect`: new top-level modules or services, a new dependency or integration, changes spanning three or more areas, money-handling flows, data-consistency invariants, any ADR in the diff.
-- `qa-specialist`: tests, e2e, load or CI test config changed; or a risky behavior change with no test change.
-- `test-quality-reviewer`: the diff adds or changes tests, or changes non-trivial logic with no test change. Split with `qa-specialist`: qa keeps e2e, load and CI test infrastructure; test-quality-reviewer judges whether the tests would catch a regression in the changed code.
+- `qa-specialist`: e2e, load or CI test config changed, shared test infrastructure (fixtures, seeds, runners) changed, or a flaky-test fix.
+- `test-quality-reviewer`: the diff adds or changes tests for non-trivial logic, or changes non-trivial logic with no test change; skip cosmetic test edits. It judges whether the tests would catch a regression in the changed code.
 - `documentation-specialist`: substantive ADR, design doc, runbook, `CLAUDE.md` or README content.
 - **Installed domain specialists** (database, backend, frontend, infra, or whatever `/agents` lists): dispatch the one whose area the diff touches materially: migrations and schema, substantive server logic, new or reworked UI, workflows and deploy config. Skip cosmetic one-liners; the code reviewer covers them.
 
@@ -281,7 +281,8 @@ Keep one living tracker comment on the issue (marker `<!-- agent: review-dispatc
 | PR shape | Roster |
 |---|---|
 | Typo and README tweak | alignment + documentation-specialist |
-| Styling change plus a test | code + alignment |
+| Styling change plus a test | code + alignment (cosmetic test edit, no test-quality) |
+| New branch in pricing logic plus unit tests | code, alignment, test-quality |
 | New payments route + migration, issue labeled payments | code, alignment, security, architect, database specialist if installed |
 | Webhook handler fix | code, alignment, security, architect (not the implementer) |
 | CI workflow adds a service | code, alignment, infra specialist if installed (+ security if secrets or permissions changed) |

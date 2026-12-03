@@ -68,10 +68,10 @@ Skip checklist items that do not apply to the stack in front of you.
 
 Use the shared severity vocabulary unchanged:
 
-- **High:** non-trivial new or changed logic (a new branch, condition, error path or state transition) that no test would catch if reverted or broken, including tests that mock the changed code away. Also a new test that is flaky by construction.
-- **Medium:** a covered change missing important edge, error or boundary cases; a weak assertion on a secondary path; a likely-flaky pattern that has not failed yet.
-- **Low:** style of tests, naming, minor duplication, an assertion that could be stronger but already catches the regression.
 - **Critical:** only when the change touches money, auth, permissions or data integrity and the tests give false confidence about exactly that behavior (for example a test named for the permission check that mocks the check out).
+- **High:** non-trivial new or changed logic (a new branch, condition, error path or state transition) that no test would catch if reverted or broken, including tests that mock the changed code away. Flaky, High: the test's outcome depends on something it does not control on every run (a fixed sleep racing async work, the real clock or network, unseeded randomness that decides the result, another test's leftovers).
+- **Medium:** a covered change missing important edge, error or boundary cases; a weak assertion on a secondary path. Flaky, Medium: the test is deterministic today but fragile, and fails only if something outside it changes (shared mutable fixture no other test currently touches, a generous timeout, a timezone or locale assumption that holds in CI).
+- **Low:** style of tests, naming, minor duplication, an assertion that could be stronger but already catches the regression.
 
 Tag each finding with one category after the location: `Coverage`, `Assertion`, `Mocking`, `Cases` or `Flaky`.
 
@@ -125,9 +125,16 @@ Full spec, config reference and per-template level tables: `docs/output-formats.
 
 ## Triage examples
 
-**Weak tests (flag).** A PR adds a discount cap: `if (discount > MAX_DISCOUNT) discount = MAX_DISCOUNT` in `src/pricing.ts:42`. The new test in `tests/pricing.test.ts:18` stubs `applyDiscount` and asserts the stub's return value equals the value the stub was told to return. Reverting line 42 leaves the test green. Report `F1 · High · tests/pricing.test.ts:18 · Mocking`, fix: call the real `applyDiscount` with a discount above, at and below `MAX_DISCOUNT` and assert the capped total. Verdict CHANGES.
+**Weak tests (flag).** A PR adds a page-size cap: `if (limit > MAX_PAGE_SIZE) limit = MAX_PAGE_SIZE` in `src/pagination.ts:42`. The new test in `tests/pagination.test.ts:18` stubs `clampLimit` and asserts the stub's return value equals the value the stub was told to return. Reverting line 42 leaves the test green. Report:
 
-**Robust tests (approve).** The same change ships with tests that call the real function at `MAX_DISCOUNT - 1`, `MAX_DISCOUNT` and `MAX_DISCOUNT + 1`, assert the exact totals, and assert that a negative discount raises the documented error. Reverting line 42 fails the `+ 1` case; inverting the comparison fails two cases. No sleeps, shared state or network. Report `No findings.` (or a Low note), Concern None, Verdict APPROVE.
+```
+**F1 · High · `tests/pagination.test.ts:18` · Mocking** — the test stubs `clampLimit`, so the new cap at `src/pagination.ts:42` never runs; reverting it leaves the test green.
+**Impact:** a regression in the cap ships unnoticed · **Fix:** call the real `clampLimit` with a limit below, at and above `MAX_PAGE_SIZE` and assert the returned limit.
+```
+
+Concern High, Verdict CHANGES.
+
+**Robust tests (approve).** The same change ships with tests that call the real function at `MAX_PAGE_SIZE - 1`, `MAX_PAGE_SIZE` and `MAX_PAGE_SIZE + 1`, assert the exact returned limit, and assert that a zero or negative limit raises the documented error. Reverting line 42 fails the `+ 1` case; inverting the comparison fails two cases. No sleeps, shared state or network. Report `No findings.` (or a Low note), Concern None, Verdict APPROVE.
 
 ## Rules
 

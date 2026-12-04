@@ -197,6 +197,20 @@ check "<<EOF<CR>x delimiter NL commit" deny  Bash "$P" $'cat <<EOF\rx\nbody\nEOF
 check "terminator with trailing space" deny  Bash "$P" $'cat <<EOF\nEOF \n: <<Z\nEOF\ngit commit -m x'
 check "tab-indented terminator, <<"    deny  Bash "$P" $'cat <<EOF\n\tEOF\n: <<Z\nEOF\ngit commit -m x'
 check "space-indented terminator, <<-" deny  Bash "$P" $'cat <<-EOF\n  EOF\n: <<Z\nEOF\ngit commit -m x'
+# Each half of the exact-terminator rule on its own. The GIT_DIR= prefix variant needs the
+# body to keep being skipped (the fallback does not see GIT_DIR=); the git log variant needs
+# the trimmed match to trigger the fallback.
+check "trimmed terminator from norepo, git -C primary" deny Bash "$N" $'cat <<EOF\nEOF \n: <<Z\nEOF\ngit -C '"$P"$' commit -m x'
+check "trimmed terminator from norepo, GIT_DIR=" deny Bash "$N" $'cat <<EOF\nEOF \n: <<Z\nEOF\nGIT_DIR='"$P"$'/.git git commit -m x'
+check "trimmed terminator, then git log" deny Bash "$P" $'cat <<EOF\nEOF \nEOF\ngit log -1'
+# Unsure heredocs whose body holds a `cd` that never runs: later relative targets are
+# resolved from the session directory too, and -C counts as a target.
+check "CRLF heredoc, body cd, cd ../primary" deny Bash "$N" $'cat <<EOF\r\ncd /tmp\nEOF\r\ncd ../primary && git commit -m x'
+check "CRLF heredoc, body cd, -C ../primary" deny Bash "$N" $'cat <<EOF\r\ncd /tmp\nEOF\r\ngit -C ../primary commit -m x'
+check "EO\\ F join, tab EOF, git -C primary" deny Bash "$N" $'cat <<EOF\nEO\\\nF\n\tEOF\ngit -C '"$P"$' commit -m x'
+check "<<\\EOF, body cd, cd ../primary"     deny Bash "$N" $'cat <<\\EOF\ncd /tmp\nEOF\ncd ../primary && git commit -m x'
+check "<<EOF<CR>x, body cd, -C ../primary" deny Bash "$N" $'cat <<EOF\rx\ncd /tmp\nEOF\rx\ngit -C ../primary commit -m x'
+check "CRLF heredoc, git status from norepo" allow Bash "$N" $'cat <<EOF\r\nx\r\nEOF\r\ngit status'
 check "export GIT_DIR then commit"    deny  Bash "$N" "export GIT_DIR=$P/.git; git commit -m x"
 check "escape hatch inline ignored"   deny  Bash "$P" "ALLSTAR_ALLOW_PRIMARY=1 git commit -m x"
 check "escape hatch other value"      deny  Bash "$P" "git commit -m x" ALLSTAR_ALLOW_PRIMARY=0
@@ -300,9 +314,8 @@ check "broken -C target; commit in primary" deny Bash "$P" "git -C $B status; gi
 check "cd broken; git -C primary commit"     deny Bash "$N" "cd $B && git status && git -C $P commit -m x"
 check "unparseable: broken cwd, cd primary"  deny Bash "$B" "cd $P && git commit -m \"it's"
 fail_open "only broken targets in a chain" "$(hook_input Bash "$N" "git -C $B status; cd $B && git log -1")"
-# A target the OS rejects (NUL byte, written as a JSON escape) is recorded like a broken one.
-check_input "NUL-byte -C target; commit in primary" deny \
-  '{"tool_name":"Bash","cwd":"'"$P"'","tool_input":{"command":"git -C /x\u0000y status; git commit -m x"}}'
+# A target the OS rejects (a NUL byte, written in the Python source) is recorded like a broken one.
+check_input "NUL-byte -C target; commit in primary" deny "$("$py" -c 'import json,sys; print(json.dumps({"tool_name":"Bash","cwd":sys.argv[1],"tool_input":{"command":"git -C /x\0y status; git commit -m x"}}))' "$P")"
 if [ -n "$badutf8" ]; then
   check "non-UTF-8 git stderr; commit in primary" deny Bash "$P" "git -C $badutf8 status; git commit -m x"
   fail_open "only non-UTF-8 broken target" "$(hook_input Bash "$N" "git -C $badutf8 status")"

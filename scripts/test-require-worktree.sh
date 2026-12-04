@@ -91,8 +91,12 @@ hook_input() {
 # check <label> <allow|deny> <tool> <cwd> <file_path-or-command> [env...]
 check() {
   local label="$1" want="$2" tool="$3" cwd="$4" arg="$5"; shift 5
-  local input
-  input="$(hook_input "$tool" "$cwd" "$arg")"
+  check_input "$label" "$want" "$(hook_input "$tool" "$cwd" "$arg")" "$@"
+}
+
+# check_input <label> <allow|deny> <stdin> [env...]: as check, with the hook input given as is
+check_input() {
+  local label="$1" want="$2" input="$3"; shift 3
   run "$input" "$@"
   if [ "$rc" -ne 0 ] || [ -n "$err" ]; then fail "$label: exit $rc, stderr: $err"; return; fi
   if [ "$want" = allow ]; then
@@ -188,6 +192,11 @@ check "\\f heredoc delimiter NL commit" deny Bash "$P" $'cat <<EOF\fx\nbody\nEOF
 check "\\f heredoc with cd in body"     deny  Bash "$P" $'cat <<EOF\fx\ncd '"$N"$'\nEOF\fx\ngit commit -m x'
 check "CRLF heredoc with cd in body"   deny  Bash "$P" $'cat <<EOF\r\ncd '"$N"$'\r\nEOF\r\ngit commit -m x'
 check "<<\\EOF from norepo, git -C primary" deny Bash "$N" $'cat <<\\EOF\nx\nEOF\ngit -C '"$P"$' commit -m x'
+check "<<EOF<CR>x delimiter NL commit" deny  Bash "$P" $'cat <<EOF\rx\nbody\nEOF\rx\ngit commit -m x'
+# A heredoc ends only at a line equal to its delimiter (after leading tabs, for <<-).
+check "terminator with trailing space" deny  Bash "$P" $'cat <<EOF\nEOF \n: <<Z\nEOF\ngit commit -m x'
+check "tab-indented terminator, <<"    deny  Bash "$P" $'cat <<EOF\n\tEOF\n: <<Z\nEOF\ngit commit -m x'
+check "space-indented terminator, <<-" deny  Bash "$P" $'cat <<-EOF\n  EOF\n: <<Z\nEOF\ngit commit -m x'
 check "export GIT_DIR then commit"    deny  Bash "$N" "export GIT_DIR=$P/.git; git commit -m x"
 check "escape hatch inline ignored"   deny  Bash "$P" "ALLSTAR_ALLOW_PRIMARY=1 git commit -m x"
 check "escape hatch other value"      deny  Bash "$P" "git commit -m x" ALLSTAR_ALLOW_PRIMARY=0
@@ -236,6 +245,8 @@ check "gh pr merge --delete-branch=false" allow Bash "$P" "gh pr merge 1 --delet
 check "gh pr merge -d=false"          allow Bash "$P" "gh pr merge 1 -d=false"
 check "here-string then git status"   allow Bash "$P" "cat <<<'x'; git status"
 check "\$((1<<2)) then git status"    allow Bash "$P" 'echo $((1<<2)); git status'
+check "<<- tab-indented EOF, git log" allow Bash "$P" $'cat <<-EOF\n\tbody\n\tEOF\ngit log -1'
+check "<<'EOF' / <<\"EOF\", git log"   allow Bash "$P" $'cat <<\'EOF\'\nx\nEOF\ncat <<"EOF"\ny\nEOF\ngit log -1'
 check "git -C norepo init x from primary" allow Bash "$P" "git -C $N init x"
 check "heredoc body skipped in primary" allow Bash "$P" $'git status <<\'EOF\'\ndon\'t\nEOF\ngit log -1'
 check "non-git command in primary"    allow Bash "$P" "ls -la"
@@ -289,6 +300,9 @@ check "broken -C target; commit in primary" deny Bash "$P" "git -C $B status; gi
 check "cd broken; git -C primary commit"     deny Bash "$N" "cd $B && git status && git -C $P commit -m x"
 check "unparseable: broken cwd, cd primary"  deny Bash "$B" "cd $P && git commit -m \"it's"
 fail_open "only broken targets in a chain" "$(hook_input Bash "$N" "git -C $B status; cd $B && git log -1")"
+# A target the OS rejects (NUL byte, written as a JSON escape) is recorded like a broken one.
+check_input "NUL-byte -C target; commit in primary" deny \
+  '{"tool_name":"Bash","cwd":"'"$P"'","tool_input":{"command":"git -C /x\u0000y status; git commit -m x"}}'
 if [ -n "$badutf8" ]; then
   check "non-UTF-8 git stderr; commit in primary" deny Bash "$P" "git -C $badutf8 status; git commit -m x"
   fail_open "only non-UTF-8 broken target" "$(hook_input Bash "$N" "git -C $badutf8 status")"

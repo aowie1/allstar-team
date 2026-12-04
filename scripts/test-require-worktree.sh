@@ -14,7 +14,9 @@ tmp="$(mktemp -d "${TMPDIR:-/tmp}/require-worktree.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 
 # Isolate from the caller's global and system git config. The hook drops GIT_* from its own
-# git's environment, so only HOME/XDG_CONFIG_HOME isolate it. (GIT_CONFIG_GLOBAL needs git 2.32.)
+# git's environment, so only HOME/XDG_CONFIG_HOME isolate it: GIT_CONFIG_NOSYSTEM reaches only
+# the fixture git, and system git config is not isolated for the hook's own git.
+# (GIT_CONFIG_GLOBAL needs git 2.32.)
 mkdir -p "$tmp/home/.config" "$tmp/pybin"
 export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/home/.config" GIT_CONFIG_NOSYSTEM=1
 # `python3` for the settings.json command, pointing at the interpreter resolved above.
@@ -39,6 +41,21 @@ ln -s "$primary" "$tmp/link"
 # A primary checkout whose .git/config cannot be parsed.
 g init -q -b main "$tmp/badconfig"
 printf '[core\n' > "$tmp/badconfig/.git/config"
+# A primary checkout whose config error message contains "not a git repository".
+g init -q -b main "$tmp/notrepomsg"
+printf '[core]\n\trepositoryformatversion = not a git repository\n' >> "$tmp/notrepomsg/.git/config"
+# A primary checkout whose config includes a broken file with a non-UTF-8 name, so git's
+# stderr is not valid UTF-8. Skipped below when the filesystem rejects the name.
+g init -q -b main "$tmp/badutf8"
+badinc="$tmp/inc$(printf '\377')"
+badutf8=""
+if printf '[core\n' > "$badinc" 2>/dev/null; then
+  printf '[include]\n\tpath = %s\n' "$badinc" >> "$tmp/badutf8/.git/config"
+  badutf8="$tmp/badutf8"
+fi
+# A json.py that shadows the stdlib one when PYTHONPATH is honoured.
+mkdir -p "$tmp/evilpy"
+printf 'import sys\nsys.exit(3)\n' > "$tmp/evilpy/json.py"
 P="$primary" L="$tmp/linked" N="$tmp/norepo"
 
 fails=0
@@ -112,6 +129,12 @@ check "TMPDIR path outside a repo"    allow Write "$tmp" "$N/x.txt"
 check "linked path not existing yet"  allow Write "$P" "$L/a/b/new.txt"
 check "GIT_DIR in env is ignored"     allow Edit  "$P" "$L/sub/file.txt" GIT_DIR="$P/.git"
 check "GIT_COMMON_DIR in env ignored" deny  Edit  "$P" "$P/sub/file.txt" GIT_COMMON_DIR="$tmp/other/.git"
+# File-tool paths are not variable-expanded: the tool writes the literal path.
+check "Edit \$VAR path not expanded"   deny  Edit  "$P" '$RW_X/sub/file.txt' RW_X="$N"
+check "Write \$VAR path not expanded"  deny  Write "$P" "$P/\$RW_SECRET/x.txt" RW_SECRET=rw-secret-value
+if printf '%s' "$out" | grep -qF rw-secret-value; then
+  fail "Write \$VAR path not expanded: output contains the variable's value"
+fi
 
 # Bash: denied in the primary checkout
 check "git -C primary commit"         deny  Bash "$N" "git -C $P commit -m x"
@@ -150,6 +173,8 @@ check "unparseable git log in primary" deny Bash "$P" "git log --grep \"it's"
 check "redirect glued to separator"   deny  Bash "$P" "git status;>f git commit -m x"
 check "cd -- primary && git add"      deny  Bash "$N" "cd -- $P && git add ."
 check "gh pr merge -sd cluster"       deny  Bash "$P" "gh pr merge 1 -sd"
+check "gh pr merge --delete-branch=true" deny Bash "$P" "gh pr merge 1 --delete-branch=true"
+check "\\f heredoc delimiter NL commit" deny Bash "$P" $'cat <<EOF\fx\nbody\nEOF\fx\ngit commit -m x'
 check "export GIT_DIR then commit"    deny  Bash "$N" "export GIT_DIR=$P/.git; git commit -m x"
 check "escape hatch inline ignored"   deny  Bash "$P" "ALLSTAR_ALLOW_PRIMARY=1 git commit -m x"
 check "escape hatch other value"      deny  Bash "$P" "git commit -m x" ALLSTAR_ALLOW_PRIMARY=0
@@ -169,7 +194,7 @@ check "unparseable /usr/bin/git"      deny  Bash "$P" "/usr/bin/git commit -m \"
 check "unparseable /usr/local/bin/git" deny Bash "$P" "/usr/local/bin/git commit -m \"it's"
 check "unparseable after cd primary"  deny  Bash "$N" "cd $P && git commit -m \"it's"
 check "unparseable after cd -- 'primary'" deny Bash "$N" "cd -- '$P' && git commit -m \"it's"
-# Shell reserved words in front of git (code-reviewer F1, PR #16)
+# Shell reserved words in front of git
 check "if true; then git commit"      deny  Bash "$P" "if true; then git commit -m x; fi"
 check "if git commit; then"           deny  Bash "$P" "if git commit -m x; then echo ok; fi"
 check "for ...; do git add"           deny  Bash "$P" 'for f in a b; do git add $f; done'
@@ -193,7 +218,9 @@ check "git branch --contains/--merged" allow Bash "$P" "git branch --contains HE
 check "stash list / tag -l"           allow Bash "$P" "git stash list && git tag -l 'v*' && git tag"
 check "redirects in primary"          allow Bash "$P" "git branch 2>/dev/null; git status > $N/out 2>&1"
 check "quoted NL in primary log"      allow Bash "$P" $'git log --grep "a\ncommit"'
-check "gh pr merge without -d (merge policy is #10, not this hook)" allow Bash "$P" "gh pr merge 12 --squash"
+check "gh pr merge without -d (merge policy is the plugin merge-policy hook, #10)" allow Bash "$P" "gh pr merge 12 --squash"
+check "gh pr merge --delete-branch=false" allow Bash "$P" "gh pr merge 1 --delete-branch=false"
+check "git -C norepo init x from primary" allow Bash "$P" "git -C $N init x"
 check "heredoc body skipped in primary" allow Bash "$P" $'git status <<\'EOF\'\ndon\'t\nEOF\ngit log -1'
 check "non-git command in primary"    allow Bash "$P" "ls -la"
 check "heredoc body names git commit" allow Bash "$P" $'cat <<EOF\ngit commit -m x\nEOF\ngit status'
@@ -228,12 +255,22 @@ fail_open "malformed stdin" "not json"
 fail_open "git missing" '{"tool_name":"Edit","cwd":"/","tool_input":{"file_path":"'"$P"'/sub/file.txt"}}' PATH="$tmp/nobin"
 fail_open "git older than 2.31" '{"tool_name":"Edit","cwd":"/","tool_input":{"file_path":"'"$P"'/sub/file.txt"}}' PATH="$tmp/oldgit"
 fail_open "invalid .git/config" '{"tool_name":"Edit","cwd":"/","tool_input":{"file_path":"'"$tmp"'/badconfig/x.txt"}}'
+case "$err" in
+  *"fatal: "*) echo "ok   invalid .git/config: reason shows git's fatal: line" ;;
+  *) fail "invalid .git/config: reason lacks git's fatal: line: $err" ;;
+esac
+fail_open "config value says \"not a git repository\"" '{"tool_name":"Edit","cwd":"/","tool_input":{"file_path":"'"$tmp"'/notrepomsg/x.txt"}}'
 # A broken target must not stop the other targets being checked (any deny wins).
 B="$tmp/badconfig"
 check "broken -C target; commit in primary" deny Bash "$P" "git -C $B status; git commit -m x"
 check "cd broken; git -C primary commit"     deny Bash "$N" "cd $B && git status && git -C $P commit -m x"
 check "unparseable: broken cwd, cd primary"  deny Bash "$B" "cd $P && git commit -m \"it's"
 fail_open "only broken targets in a chain" "$(hook_input Bash "$N" "git -C $B status; cd $B && git log -1")"
+if [ -n "$badutf8" ]; then
+  check "non-UTF-8 git stderr; commit in primary" deny Bash "$P" "git -C $badutf8 status; git commit -m x"
+else
+  echo "skip non-UTF-8 git stderr; commit in primary (filesystem rejects the file name)"
+fi
 
 # Wiring: .claude/settings.json must run the hook on PreToolUse for Edit, Write, NotebookEdit
 # and Bash. Each matching command is run exactly as written, through sh -c.
@@ -268,6 +305,8 @@ if [ "$wrc" -eq 0 ]; then
   while IFS= read -r -d '' wired; do
     check "settings.json hook: primary Edit"  deny  Edit "$N" "$P/sub/file.txt"
     check "settings.json hook: linked Edit"   allow Edit "$N" "$L/sub/file.txt"
+    check "settings.json hook: primary Bash commit" deny Bash "$P" "git commit -m x"
+    check "settings.json hook: hostile PYTHONPATH Edit" deny Edit "$N" "$P/sub/file.txt" PYTHONPATH="$tmp/evilpy"
   done < "$tmp/wired"
   wired=""
 elif [ "$wrc" -eq 1 ]; then

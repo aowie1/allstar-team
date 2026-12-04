@@ -211,6 +211,20 @@ check "EO\\ F join, tab EOF, git -C primary" deny Bash "$N" $'cat <<EOF\nEO\\\nF
 check "<<\\EOF, body cd, cd ../primary"     deny Bash "$N" $'cat <<\\EOF\ncd /tmp\nEOF\ncd ../primary && git commit -m x'
 check "<<EOF<CR>x, body cd, -C ../primary" deny Bash "$N" $'cat <<EOF\rx\ncd /tmp\nEOF\rx\ngit -C ../primary commit -m x'
 check "CRLF heredoc, git status from norepo" allow Bash "$N" $'cat <<EOF\r\nx\r\nEOF\r\ngit status'
+# Too many fallback candidates to check is a deny, never a silently dropped candidate.
+check "CRLF heredoc, 5 -C targets, cd ../primary" deny Bash "$N" \
+  $'cat <<EOF\r\ncd /tmp\nEOF\r\ngit -C a1 status; git -C a2 status; git -C a3 status; git -C a4 status; git -C a5 status; cd ../primary && git commit -m x'
+check "unparseable, 6 make -C, cd ../primary" deny Bash "$N" \
+  "make -C d1; make -C d2; make -C d3; make -C d4; make -C d5; make -C d6; cd ../primary && git commit -m x # it's"
+# ...and is cheap however long the command is.
+big=$'cat <<\\EOF\nx\nEOF\n'
+i=0
+while [ "$i" -lt 5000 ]; do big="$big cd a$i;"; i=$((i + 1)); done
+big="$big git status"
+t0="$(date +%s)"
+check "unsure heredoc, 5000 relative cds" deny Bash "$N" "$big"
+t1="$(date +%s)"
+if [ $((t1 - t0)) -gt 5 ]; then fail "unsure heredoc, 5000 relative cds: took $((t1 - t0)) s (limit 5)"; fi
 check "export GIT_DIR then commit"    deny  Bash "$N" "export GIT_DIR=$P/.git; git commit -m x"
 check "escape hatch inline ignored"   deny  Bash "$P" "ALLSTAR_ALLOW_PRIMARY=1 git commit -m x"
 check "escape hatch other value"      deny  Bash "$P" "git commit -m x" ALLSTAR_ALLOW_PRIMARY=0

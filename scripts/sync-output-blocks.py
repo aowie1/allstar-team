@@ -15,7 +15,8 @@ SPECS = {
 TARGETS = {
     "output-contract": sorted((root / "agents").glob("*.md")),
     "review-template": [root / "agents" / f"{n}.md" for n in
-                        ("code-reviewer", "alignment-reviewer", "security-specialist", "review-dispatcher")],
+                        ("code-reviewer", "alignment-reviewer", "security-specialist", "review-dispatcher",
+                         "test-quality-reviewer")],
     "project-playbook": [root / "agents" / f"{n}.md" for n in
                          ("engineering-pm", "review-dispatcher", "principal-engineer", "pr-contributor")],
     "held-grammar": [root / "agents" / "review-dispatcher.md"],

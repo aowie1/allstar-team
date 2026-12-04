@@ -28,7 +28,8 @@ check review-template output-formats.md \
   "$root/agents/code-reviewer.md" \
   "$root/agents/alignment-reviewer.md" \
   "$root/agents/security-specialist.md" \
-  "$root/agents/review-dispatcher.md"
+  "$root/agents/review-dispatcher.md" \
+  "$root/agents/test-quality-reviewer.md"
 check project-playbook project-playbook.md \
   "$root/agents/engineering-pm.md" \
   "$root/agents/review-dispatcher.md" \

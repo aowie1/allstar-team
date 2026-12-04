@@ -15,7 +15,7 @@ The agents know how to triage, review and ship. They cannot know how *your* proj
 | `principal-engineer` | The project's Definition of Ready and what a ticket must contain |
 | `pr-contributor` | Branch, commit and PR conventions |
 
-Reviewers (`code-reviewer`, `alignment-reviewer`, `security-specialist`) keep reading `CLAUDE.md`, ADRs and code for invariants. Put code invariants there, not here.
+Reviewers (`code-reviewer`, `alignment-reviewer`, `security-specialist`, `test-quality-reviewer`) keep reading `CLAUDE.md`, ADRs and code for invariants. Put code invariants there, not here.
 
 ## Precedence
 

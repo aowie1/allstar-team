@@ -140,7 +140,7 @@ Full spec, config reference and per-template level tables: `docs/output-formats.
 
 ## The review template (canonical)
 
-Used by `code-reviewer`, `alignment-reviewer`, `security-specialist` and, in REVIEW MODE, by any agent `review-dispatcher` asks for a review. The dispatcher embeds this block in its dispatch prompt, so agents without their own copy (`system-design-architect`, `qa-specialist`, `documentation-specialist`, domain specialists) follow it too.
+Used by `code-reviewer`, `alignment-reviewer`, `security-specialist`, `test-quality-reviewer` and, in REVIEW MODE, by any agent `review-dispatcher` asks for a review. The dispatcher embeds this block in its dispatch prompt, so agents without their own copy (`system-design-architect`, `qa-specialist`, `documentation-specialist`, domain specialists) follow it too.
 
 <!-- review-template:start -->
 ### Review comment template

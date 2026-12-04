@@ -33,10 +33,13 @@ g -C "$primary" commit -q -m init
 g -C "$primary" worktree add -b feature "$tmp/linked"
 g -C "$primary" worktree add --detach "$tmp/detached"
 g init -q -b main "$tmp/other"
-mkdir -p "$tmp/norepo" "$tmp/nobin" "$tmp/oldgit"
+mkdir -p "$tmp/norepo" "$tmp/nobin" "$tmp/oldgit" "$tmp/warngit"
 # A git < 2.31 stand-in: rev-parse echoes the unknown --path-format option and exits 0.
 printf '#!/bin/sh\nprintf "%%s\\n" --path-format=absolute .git .git\n' > "$tmp/oldgit/git"
 chmod +x "$tmp/oldgit/git"
+# A git that prints a warning before its fatal: line and fails.
+printf '#!/bin/sh\nprintf "warning: w\\nfatal: real\\n" >&2\nexit 128\n' > "$tmp/warngit/git"
+chmod +x "$tmp/warngit/git"
 ln -s "$primary" "$tmp/link"
 # A primary checkout whose .git/config cannot be parsed.
 g init -q -b main "$tmp/badconfig"
@@ -44,12 +47,16 @@ printf '[core\n' > "$tmp/badconfig/.git/config"
 # A primary checkout whose config error message contains "not a git repository".
 g init -q -b main "$tmp/notrepomsg"
 printf '[core]\n\trepositoryformatversion = not a git repository\n' >> "$tmp/notrepomsg/.git/config"
+# The same, with an encoded newline: git's message gets a second line starting
+# "fatal: not a git repository".
+g init -q -b main "$tmp/notrepomsgnl"
+printf '[core]\n\trepositoryformatversion = "x\\nfatal: not a git repository"\n' >> "$tmp/notrepomsgnl/.git/config"
 # A primary checkout whose config includes a broken file with a non-UTF-8 name, so git's
 # stderr is not valid UTF-8. Skipped below when the filesystem rejects the name.
 g init -q -b main "$tmp/badutf8"
 badinc="$tmp/inc$(printf '\377')"
 badutf8=""
-if printf '[core\n' > "$badinc" 2>/dev/null; then
+if { printf '[core\n' > "$badinc"; } 2>/dev/null; then
   printf '[include]\n\tpath = %s\n' "$badinc" >> "$tmp/badutf8/.git/config"
   badutf8="$tmp/badutf8"
 fi
@@ -135,6 +142,7 @@ check "Write \$VAR path not expanded"  deny  Write "$P" "$P/\$RW_SECRET/x.txt" R
 if printf '%s' "$out" | grep -qF rw-secret-value; then
   fail "Write \$VAR path not expanded: output contains the variable's value"
 fi
+check "Edit ~user path not expanded"   deny  Edit  "$P" '~root/x'
 
 # Bash: denied in the primary checkout
 check "git -C primary commit"         deny  Bash "$N" "git -C $P commit -m x"
@@ -174,7 +182,12 @@ check "redirect glued to separator"   deny  Bash "$P" "git status;>f git commit 
 check "cd -- primary && git add"      deny  Bash "$N" "cd -- $P && git add ."
 check "gh pr merge -sd cluster"       deny  Bash "$P" "gh pr merge 1 -sd"
 check "gh pr merge --delete-branch=true" deny Bash "$P" "gh pr merge 1 --delete-branch=true"
+check "gh pr merge -d=true"            deny  Bash "$P" "gh pr merge 1 -d=true"
+check "gh pr merge -sd=1"              deny  Bash "$P" "gh pr merge 1 -sd=1"
 check "\\f heredoc delimiter NL commit" deny Bash "$P" $'cat <<EOF\fx\nbody\nEOF\fx\ngit commit -m x'
+check "\\f heredoc with cd in body"     deny  Bash "$P" $'cat <<EOF\fx\ncd '"$N"$'\nEOF\fx\ngit commit -m x'
+check "CRLF heredoc with cd in body"   deny  Bash "$P" $'cat <<EOF\r\ncd '"$N"$'\r\nEOF\r\ngit commit -m x'
+check "<<\\EOF from norepo, git -C primary" deny Bash "$N" $'cat <<\\EOF\nx\nEOF\ngit -C '"$P"$' commit -m x'
 check "export GIT_DIR then commit"    deny  Bash "$N" "export GIT_DIR=$P/.git; git commit -m x"
 check "escape hatch inline ignored"   deny  Bash "$P" "ALLSTAR_ALLOW_PRIMARY=1 git commit -m x"
 check "escape hatch other value"      deny  Bash "$P" "git commit -m x" ALLSTAR_ALLOW_PRIMARY=0
@@ -220,6 +233,9 @@ check "redirects in primary"          allow Bash "$P" "git branch 2>/dev/null; g
 check "quoted NL in primary log"      allow Bash "$P" $'git log --grep "a\ncommit"'
 check "gh pr merge without -d (merge policy is the plugin merge-policy hook, #10)" allow Bash "$P" "gh pr merge 12 --squash"
 check "gh pr merge --delete-branch=false" allow Bash "$P" "gh pr merge 1 --delete-branch=false"
+check "gh pr merge -d=false"          allow Bash "$P" "gh pr merge 1 -d=false"
+check "here-string then git status"   allow Bash "$P" "cat <<<'x'; git status"
+check "\$((1<<2)) then git status"    allow Bash "$P" 'echo $((1<<2)); git status'
 check "git -C norepo init x from primary" allow Bash "$P" "git -C $N init x"
 check "heredoc body skipped in primary" allow Bash "$P" $'git status <<\'EOF\'\ndon\'t\nEOF\ngit log -1'
 check "non-git command in primary"    allow Bash "$P" "ls -la"
@@ -260,6 +276,13 @@ case "$err" in
   *) fail "invalid .git/config: reason lacks git's fatal: line: $err" ;;
 esac
 fail_open "config value says \"not a git repository\"" '{"tool_name":"Edit","cwd":"/","tool_input":{"file_path":"'"$tmp"'/notrepomsg/x.txt"}}'
+fail_open "config value with newline + \"fatal: not a git repository\"" '{"tool_name":"Edit","cwd":"/","tool_input":{"file_path":"'"$tmp"'/notrepomsgnl/x.txt"}}'
+fail_open "warning before fatal:" '{"tool_name":"Edit","cwd":"/","tool_input":{"file_path":"'"$P"'/sub/file.txt"}}' PATH="$tmp/warngit"
+case "$err" in
+  *"warning: w"*) fail "warning before fatal: reason shows the warning: $err" ;;
+  *"fatal: real"*) echo "ok   warning before fatal: reason shows git's fatal: line" ;;
+  *) fail "warning before fatal: reason lacks git's fatal: line: $err" ;;
+esac
 # A broken target must not stop the other targets being checked (any deny wins).
 B="$tmp/badconfig"
 check "broken -C target; commit in primary" deny Bash "$P" "git -C $B status; git commit -m x"
@@ -268,6 +291,7 @@ check "unparseable: broken cwd, cd primary"  deny Bash "$B" "cd $P && git commit
 fail_open "only broken targets in a chain" "$(hook_input Bash "$N" "git -C $B status; cd $B && git log -1")"
 if [ -n "$badutf8" ]; then
   check "non-UTF-8 git stderr; commit in primary" deny Bash "$P" "git -C $badutf8 status; git commit -m x"
+  fail_open "only non-UTF-8 broken target" "$(hook_input Bash "$N" "git -C $badutf8 status")"
 else
   echo "skip non-UTF-8 git stderr; commit in primary (filesystem rejects the file name)"
 fi

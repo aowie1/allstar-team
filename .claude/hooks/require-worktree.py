@@ -71,8 +71,11 @@ HEREDOC_WORD = re.compile(r"(-?)[ \t]*(['\"]?)([A-Za-z0-9_.-]+)\2(?=[ \t\n;&|()<
 REDIRECT_OPS = {"<", ">", ">>", "<<", "<<<", "<>", ">|", "&>", "&>>", ">&", "<&"}
 # git or gh, also by path (`/usr/bin/git`), for the unparseable-command fallback.
 GIT_OR_GH = re.compile(r"(^|[\s;&|(`/])(git|gh)(\s|$)")
-# `cd`/`pushd <dir>` for the unparseable-command fallback.
-CD_TARGET = re.compile(r"(?:^|[\s;&|(])(?:cd|pushd)[ \t]+(?:-[-LPe@]*[ \t]+)*(\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|()]+)")
+# `cd`/`pushd <dir>`, `-C <dir>` and `--git-dir`/`--work-tree[=]<dir>` for the fallback.
+FALLBACK_TARGET = re.compile(r"(?:(?:^|[\s;&|(])(?:cd|pushd)[ \t]+(?:-[-LPe@]*[ \t]+)*|[ \t]-C[ \t]+"
+                             r"|[ \t]--(?:git-dir|work-tree)[= \t])(\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|()]+)")
+# Most extra candidates the fallback checks (each costs one git call).
+FALLBACK_MAX = 64
 SHORT_CLUSTER = re.compile(r"-[A-Za-z]+")
 # `--delete-branch=<v>` or a short cluster ending in `d=<v>` (`-d=1`, `-sd=true`).
 DELETE_BRANCH_VALUE = re.compile(r"(?:--delete-branch|-[A-Za-z]*d)=(.*)", re.S)
@@ -237,9 +240,9 @@ def strip_heredocs(command, unsure):
 
     Only an unquoted `<<` in command text starts a heredoc. A `<<` inside quotes, a
     comment, or `$(( ))`/`(( ))` arithmetic does not, so a later line is never
-    hidden by mistake. It aims to strip nothing when unsure, so the text is checked,
-    but it is not a full shell parser. A `<<` whose delimiter it does not accept is
-    left in place and recorded in unsure, so check_bash also applies the fallback. A
+    hidden by mistake. It aims to strip nothing it cannot match, and to record what it
+    is unsure of, but it is not a full shell parser. A `<<` whose delimiter it does not
+    accept is left in place and recorded in unsure, so check_bash also applies the fallback. A
     body line is a terminator only when it equals the delimiter exactly (after leading
     tabs, for `<<-`); a line that matches only once trimmed is recorded in unsure too.
     """
@@ -351,7 +354,7 @@ def check_bash(command, cwd):
     """Return (root, command) for the first denied command, or None.
 
     command is None when the whole command could not be parsed, or held a heredoc
-    delimiter the scanner does not accept. A target whose rev-parse fails does not stop
+    the scanner is unsure of. A target whose rev-parse fails does not stop
     the other targets being checked: any deny wins, and only if nothing is denied is
     the first such error raised (fail open).
     """
@@ -361,15 +364,22 @@ def check_bash(command, cwd):
     except ValueError:
         segs = None
     if (segs is None or unsure) and GIT_OR_GH.search(command):
-        # Unparseable (odd quoting), or a heredoc whose body was not stripped and may hold
-        # a `cd`: deny git/gh from a primary checkout, or after a `cd`/`pushd` into one.
-        dirs = [cwd]
-        for m in CD_TARGET.finditer(command):
+        # Unparseable (odd quoting), or a heredoc the hook is unsure of (its body may hold a
+        # `cd` that never runs): deny git/gh if any candidate is a primary checkout. The
+        # candidates are cwd and every cd/pushd, -C, --git-dir and --work-tree value, each
+        # resolved against every earlier candidate (more candidates can only over-deny).
+        dirs, chain = [cwd], cwd
+        for m in FALLBACK_TARGET.finditer(command):
             d = m.group(1)
             if d[0] in "'\"":
                 d = d[1:-1]
-            if d != "-":
-                dirs.append(resolve(dirs[-1], d))
+            if d == "-":
+                continue
+            new = [resolve(b, d) for b in dirs]
+            chain = resolve(chain, d)  # the plain left-to-right reading, always kept
+            for r in [chain] + new:
+                if r not in dirs and (r == chain or len(dirs) <= FALLBACK_MAX):
+                    dirs.append(r)
         for d in dirs:
             root = checked_root(d, errors)
             if root:

@@ -74,7 +74,7 @@ GIT_OR_GH = re.compile(r"(^|[\s;&|(`/])(git|gh)(\s|$)")
 # `cd`/`pushd <dir>`, `-C <dir>` and `--git-dir`/`--work-tree[=]<dir>` for the fallback.
 FALLBACK_TARGET = re.compile(r"(?:(?:^|[\s;&|(])(?:cd|pushd)[ \t]+(?:-[-LPe@]*[ \t]+)*|[ \t]-C[ \t]+"
                              r"|[ \t]--(?:git-dir|work-tree)[= \t])(\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|()]+)")
-# Most extra candidates the fallback checks (each costs one git call).
+# Most candidates the fallback checks (each costs one git call). Beyond it, it denies.
 FALLBACK_MAX = 64
 SHORT_CLUSTER = re.compile(r"-[A-Za-z]+")
 # `--delete-branch=<v>` or a short cluster ending in `d=<v>` (`-d=1`, `-sd=true`).
@@ -354,7 +354,8 @@ def check_bash(command, cwd):
     """Return (root, command) for the first denied command, or None.
 
     command is None when the whole command could not be parsed, or held a heredoc
-    the scanner is unsure of. A target whose rev-parse fails does not stop
+    the scanner is unsure of; root is also None when that command had too many
+    directory targets to check. A target whose rev-parse fails does not stop
     the other targets being checked: any deny wins, and only if nothing is denied is
     the first such error raised (fail open).
     """
@@ -368,17 +369,19 @@ def check_bash(command, cwd):
         # `cd` that never runs): deny git/gh if any candidate is a primary checkout. The
         # candidates are cwd and every cd/pushd, -C, --git-dir and --work-tree value, each
         # resolved against every earlier candidate (more candidates can only over-deny).
-        dirs, chain = [cwd], cwd
+        # More than FALLBACK_MAX candidates is denied at once: never dropped, never slow.
+        dirs, seen = [cwd], {cwd}
         for m in FALLBACK_TARGET.finditer(command):
             d = m.group(1)
             if d[0] in "'\"":
                 d = d[1:-1]
             if d == "-":
                 continue
-            new = [resolve(b, d) for b in dirs]
-            chain = resolve(chain, d)  # the plain left-to-right reading, always kept
-            for r in [chain] + new:
-                if r not in dirs and (r == chain or len(dirs) <= FALLBACK_MAX):
+            for r in [resolve(b, d) for b in dirs]:
+                if r not in seen:
+                    if len(dirs) >= FALLBACK_MAX:
+                        return None, None  # too many to check; main() words the reason
+                    seen.add(r)
                     dirs.append(r)
         for d in dirs:
             root = checked_root(d, errors)
@@ -480,13 +483,17 @@ def main():
         hit = check_bash(tool_input.get("command") or "", cwd)
         if hit:
             root, cmd = hit
-            what = (f"denied a git/gh command in the primary checkout {root} "
-                    f"(command could not be fully parsed; split it, simplify its quoting, "
+            where = f"in the primary checkout {root}" if root else "that may target a primary checkout"
+            what = (f"denied a git/gh command {where} "
+                    f"(command could not be fully parsed"
+                    f"{'' if root else ', and has too many directory targets to check'}; "
+                    f"split it, simplify its quoting, "
                     f"or use a plain heredoc delimiter such as EOF)" if cmd is None
                     else f"`{cmd}` targets the primary checkout {root}, and this command is not "
                          f"on the primary-checkout allowlist (see CLAUDE.md)")
             deny(f"require-worktree: {what}. "
-                 f"Do new work in a linked worktree instead. From {root} run: {SUGGESTION} "
+                 f"Do new work in a linked worktree instead. From {root or 'the primary checkout'} "
+                 f"run: {SUGGESTION} "
                  f"and run the command there.")
 
 

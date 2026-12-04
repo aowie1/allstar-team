@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/require-worktree.py"
+            "command": "python3 -I \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/require-worktree.py"
           }
         ]
       }

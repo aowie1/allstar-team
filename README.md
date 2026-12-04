@@ -63,6 +63,10 @@ claude --plugin-dir /path/to/allstar-team
 
 Or copy `agents/*.md` and `commands/*.md` into a project's `.claude/`.
 
+## Versions and changelog
+
+See [`CHANGELOG.md`](CHANGELOG.md) for the release index; each version has a file in [`changelog/`](changelog/) with what it adds and what to do when upgrading. Contributors and maintaining agents: [`AGENTS.md`](AGENTS.md) defines when to add an entry, the versioning rules and the release steps.
+
 ## Per-project setup
 
 See [`PROJECT_TEMPLATE.md`](PROJECT_TEMPLATE.md): a short block to paste into the host project's `CLAUDE.md` covering stack, quality gates, docs locations, labels, invariants and owner-decision rules.

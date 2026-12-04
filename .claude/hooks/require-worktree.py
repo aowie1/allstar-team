@@ -66,7 +66,7 @@ KEYWORDS = {"!", "{", "if", "then", "elif", "else", "do", "while", "until"}
 ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.S)
 PUNCT = set("();<>|&\n")
 # The delimiter after `<<`: `EOF`, `-EOF`, ` 'EOF'`, `"EOF"`.
-HEREDOC_WORD = re.compile(r"-?[ \t]*(['\"]?)([A-Za-z0-9_.-]+)\1(?=[ \t\r\n;&|()<>]|$)")
+HEREDOC_WORD = re.compile(r"(-?)[ \t]*(['\"]?)([A-Za-z0-9_.-]+)\2(?=[ \t\n;&|()<>]|$)")
 # Redirect operators. Any other token mixing `<`/`>` with `;&|()` also separates commands (`&&>`, `;>`).
 REDIRECT_OPS = {"<", ">", ">>", "<<", "<<<", "<>", ">|", "&>", "&>>", ">&", "<&"}
 # git or gh, also by path (`/usr/bin/git`), for the unparseable-command fallback.
@@ -239,7 +239,9 @@ def strip_heredocs(command, unsure):
     comment, or `$(( ))`/`(( ))` arithmetic does not, so a later line is never
     hidden by mistake. It aims to strip nothing when unsure, so the text is checked,
     but it is not a full shell parser. A `<<` whose delimiter it does not accept is
-    left in place and recorded in unsure, so check_bash also applies the fallback.
+    left in place and recorded in unsure, so check_bash also applies the fallback. A
+    body line is a terminator only when it equals the delimiter exactly (after leading
+    tabs, for `<<-`); a line that matches only once trimmed is recorded in unsure too.
     """
     out, pending = [], []
     # Open contexts: '"' double quotes, ')' $( ), '`' backticks, 'p' ( ), 'a' arithmetic.
@@ -253,8 +255,11 @@ def strip_heredocs(command, unsure):
             while pending and i < n:  # skip body lines up to each delimiter line
                 j = command.find("\n", i)
                 j = n if j < 0 else j
-                if command[i:j].strip() == pending[0]:
+                line, (dash, word) = command[i:j], pending[0]
+                if (line.lstrip("\t") if dash else line) == word:
                     pending.pop(0)
+                elif line.strip() == word:
+                    unsure.append(i)  # not a terminator for bash: keep skipping, as bash does
                 i = j + 1
             continue
         step = 1
@@ -303,7 +308,7 @@ def strip_heredocs(command, unsure):
         elif command.startswith("<<", i):
             m = HEREDOC_WORD.match(command, i + 2)
             if m:
-                pending.append(m.group(2))
+                pending.append((m.group(1), m.group(3)))
                 step = m.end() - i
             else:
                 unsure.append(i)
@@ -426,10 +431,11 @@ def check_bash(command, cwd):
 
 
 def checked_root(path, errors):
-    """primary_root(path), but a RuntimeError is recorded in errors and None returned."""
+    """primary_root(path), but an error (a broken repo, or a path git or the OS cannot take,
+    such as one with a NUL byte) is recorded in errors and None returned."""
     try:
         return primary_root(path)
-    except RuntimeError as e:
+    except (RuntimeError, ValueError, OSError) as e:
         errors.append(e)
         return None
 

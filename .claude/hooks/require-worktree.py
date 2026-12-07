@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """PreToolUse hook: keep new work out of the primary checkout.
 
-Denies Edit/Write/NotebookEdit and mutating git commands whose target is a
-primary checkout (a repo whose git dir equals its common dir), so new work
-happens in a linked worktree. Targets outside any git repo, and linked
-worktrees, are allowed.
+Denies Edit/Write/NotebookEdit, mutating git commands, and `gh pr checkout`,
+`gh pr merge -d|--delete-branch` and `gh repo sync` whose target is a primary
+checkout (a repo whose git dir equals its common dir), so new work happens in a
+linked worktree. Targets outside any git repo, and linked worktrees, are
+allowed. ESCAPE_HATCH below turns the hook off for a whole session.
 
 This guards against accidents. It is not a security boundary: non-git writes
 from Bash (sed -i, redirects, scripts) are not inspected. See CLAUDE.md for the
@@ -14,10 +15,13 @@ Reads the hook input JSON on stdin. To deny, prints a PreToolUse
 permissionDecision of "deny" and exits 0. Otherwise prints nothing and exits 0,
 so the normal permission flow applies. On any internal error it fails open:
 one stderr line, exit 0. That includes git rev-parse failing for a reason other
-than "not a git repository" (broken git config, unsafe ownership, corrupt .git).
+than "not a git repository" (broken git config, unsafe ownership, corrupt .git);
+in a Bash command, only when no other target is denied.
+Do not copy this fail-open pattern into a policy hook (such as the plugin
+merge-policy hook, #10): policy hooks must fail closed.
 Needs git >= 2.31 (rev-parse --path-format).
 
-If the heredoc scanner (strip_heredocs) causes trouble again, the fallback is to
+If the heredoc scanner (strip_heredocs) causes trouble, the fallback is to
 remove heredoc stripping and accept false denies in the primary checkout, not to
 add more parsing.
 """
@@ -62,14 +66,19 @@ KEYWORDS = {"!", "{", "if", "then", "elif", "else", "do", "while", "until"}
 ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.S)
 PUNCT = set("();<>|&\n")
 # The delimiter after `<<`: `EOF`, `-EOF`, ` 'EOF'`, `"EOF"`.
-HEREDOC_WORD = re.compile(r"-?[ \t]*(['\"]?)([A-Za-z0-9_.-]+)\1(?=[\s;&|()<>]|$)")
+HEREDOC_WORD = re.compile(r"(-?)[ \t]*(['\"]?)([A-Za-z0-9_.-]+)\2(?=[ \t\n;&|()<>]|$)")
 # Redirect operators. Any other token mixing `<`/`>` with `;&|()` also separates commands (`&&>`, `;>`).
 REDIRECT_OPS = {"<", ">", ">>", "<<", "<<<", "<>", ">|", "&>", "&>>", ">&", "<&"}
 # git or gh, also by path (`/usr/bin/git`), for the unparseable-command fallback.
 GIT_OR_GH = re.compile(r"(^|[\s;&|(`/])(git|gh)(\s|$)")
-# `cd`/`pushd <dir>` for the unparseable-command fallback.
-CD_TARGET = re.compile(r"(?:^|[\s;&|(])(?:cd|pushd)[ \t]+(?:-[-LPe@]*[ \t]+)*(\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|()]+)")
+# `cd`/`pushd <dir>`, `-C <dir>` and `--git-dir`/`--work-tree[=]<dir>` for the fallback.
+FALLBACK_TARGET = re.compile(r"(?:(?:^|[\s;&|(])(?:cd|pushd)[ \t]+(?:-[-LPe@]*[ \t]+)*|[ \t]-C[ \t]+"
+                             r"|[ \t]--(?:git-dir|work-tree)[= \t])(\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|()]+)")
+# Most candidates the fallback checks (each costs one git call). Beyond it, it denies.
+FALLBACK_MAX = 64
 SHORT_CLUSTER = re.compile(r"-[A-Za-z]+")
+# `--delete-branch=<v>` or a short cluster ending in `d=<v>` (`-d=1`, `-sd=true`).
+DELETE_BRANCH_VALUE = re.compile(r"(?:--delete-branch|-[A-Za-z]*d)=(.*)", re.S)
 
 
 def git_dirs(path):
@@ -92,13 +101,18 @@ def git_dirs(path):
     env["LC_ALL"] = "C"
     r = subprocess.run(
         ["git", "-C", path, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
-        capture_output=True, text=True, env=env,
+        capture_output=True, encoding="utf-8", errors="surrogateescape", env=env,
     )
     if r.returncode != 0:
-        if "not a git repository" in r.stderr:
+        lines = [s.strip() for s in r.stderr.splitlines() if s.strip()]
+        fatal = [s for s in lines if s.startswith("fatal:")]
+        # Only git's own single fatal: line counts. A config value or path that git echoes
+        # can add a second "fatal: not a git repository" line of its own.
+        if len(fatal) == 1 and re.match(r"fatal: not a git repository\b", fatal[0]):
             return None
         # Broken config, unsafe ownership, corrupt .git: fail open loudly, not silently.
-        first = (r.stderr.strip().split("\n") or [""])[0][:200]
+        # Show git's fatal: line (a warning may come first), else the first non-empty line.
+        first = (fatal[0] if fatal else lines[0] if lines else "")[:200]
         raise RuntimeError(f"git rev-parse failed in {path}: {first}")
     lines = r.stdout.split("\n")
     if len(lines) < 2:
@@ -119,7 +133,16 @@ def primary_root(path):
 
 
 def resolve(base, d):
+    """A Bash target (cd/pushd, git -C, --git-dir/--work-tree, GIT_DIR=/GIT_WORK_TREE=)."""
     return os.path.normpath(os.path.join(base, os.path.expanduser(os.path.expandvars(d))))
+
+
+def resolve_file(base, p):
+    """An Edit/Write/NotebookEdit path. Only `~` and `~/...` are expanded (not `$VAR` or
+    `~user`): the tool writes the literal path."""
+    if p == "~" or p.startswith("~/"):
+        p = os.path.expanduser(p)
+    return os.path.normpath(os.path.join(base, p))
 
 
 def parse_git(args, cwd):
@@ -201,16 +224,27 @@ def gh_denied(args):
     words, rest = args[i:i + 2], args[i + 2:]
     if words == ["pr", "checkout"] or words == ["repo", "sync"]:
         return True
-    return words == ["pr", "merge"] and any(
-        a in ("-d", "--delete-branch") or (SHORT_CLUSTER.fullmatch(a) and "d" in a) for a in rest)
+    return words == ["pr", "merge"] and any(deletes_branch(a) for a in rest)
 
 
-def strip_heredocs(command):
+def deletes_branch(a):
+    """True for a `gh pr merge` argument that deletes the branch."""
+    m = DELETE_BRANCH_VALUE.fullmatch(a)
+    if m:
+        return m.group(1).lower() not in ("false", "0", "f")
+    return a in ("-d", "--delete-branch") or bool(SHORT_CLUSTER.fullmatch(a) and "d" in a)
+
+
+def strip_heredocs(command, unsure):
     """Drop heredoc bodies, which are data, not commands, and may hold unbalanced quotes.
 
     Only an unquoted `<<` in command text starts a heredoc. A `<<` inside quotes, a
     comment, or `$(( ))`/`(( ))` arithmetic does not, so a later line is never
-    hidden by mistake. When unsure, nothing is stripped and the text is checked.
+    hidden by mistake. It aims to strip nothing it cannot match, and to record what it
+    is unsure of, but it is not a full shell parser. A `<<` whose delimiter it does not
+    accept is left in place and recorded in unsure, so check_bash also applies the fallback. A
+    body line is a terminator only when it equals the delimiter exactly (after leading
+    tabs, for `<<-`); a line that matches only once trimmed is recorded in unsure too.
     """
     out, pending = [], []
     # Open contexts: '"' double quotes, ')' $( ), '`' backticks, 'p' ( ), 'a' arithmetic.
@@ -224,8 +258,11 @@ def strip_heredocs(command):
             while pending and i < n:  # skip body lines up to each delimiter line
                 j = command.find("\n", i)
                 j = n if j < 0 else j
-                if command[i:j].strip() == pending[0]:
+                line, (dash, word) = command[i:j], pending[0]
+                if (line.lstrip("\t") if dash else line) == word:
                     pending.pop(0)
+                elif line.strip() == word:
+                    unsure.append(i)  # not a terminator for bash: keep skipping, as bash does
                 i = j + 1
             continue
         step = 1
@@ -274,22 +311,23 @@ def strip_heredocs(command):
         elif command.startswith("<<", i):
             m = HEREDOC_WORD.match(command, i + 2)
             if m:
-                pending.append(m.group(2))
+                pending.append((m.group(1), m.group(3)))
                 step = m.end() - i
             else:
+                unsure.append(i)
                 step = 2
         out.append(command[i:i + step])
         i += step
     return "".join(out)
 
 
-def segments(command):
+def segments(command, unsure):
     """Yield the argv of each simple command, split on ; & | ( ) and newlines.
 
     Redirections and their targets are dropped. Quoted newlines stay in one token.
-    Raises ValueError if the command cannot be tokenized.
+    Raises ValueError if the command cannot be tokenized. unsure: see strip_heredocs.
     """
-    lex = shlex.shlex(strip_heredocs(command), posix=True, punctuation_chars="();<>|&\n")
+    lex = shlex.shlex(strip_heredocs(command, unsure), posix=True, punctuation_chars="();<>|&\n")
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
     lex.commenters = ""
@@ -315,29 +353,41 @@ def segments(command):
 def check_bash(command, cwd):
     """Return (root, command) for the first denied command, or None.
 
-    command is None when the whole command could not be parsed. A target whose
-    rev-parse fails does not stop the other targets being checked: any deny wins,
-    and only if nothing is denied is the first such error raised (fail open).
+    command is None when the whole command could not be parsed, or held a heredoc
+    the scanner is unsure of; root is also None when that command had too many
+    directory targets to check. A target whose rev-parse fails does not stop
+    the other targets being checked: any deny wins, and only if nothing is denied is
+    the first such error raised (fail open).
     """
-    errors = []
+    errors, unsure = [], []
     try:
-        segs = list(segments(command))
+        segs = list(segments(command, unsure))
     except ValueError:
-        # Unparseable (odd quoting): deny git/gh from a primary checkout, or after a
-        # `cd`/`pushd` into one, and allow the rest.
-        if not GIT_OR_GH.search(command):
-            return None
-        dirs = [cwd]
-        for m in CD_TARGET.finditer(command):
+        segs = None
+    if (segs is None or unsure) and GIT_OR_GH.search(command):
+        # Unparseable (odd quoting), or a heredoc the hook is unsure of (its body may hold a
+        # `cd` that never runs): deny git/gh if any candidate is a primary checkout. The
+        # candidates are cwd and every cd/pushd, -C, --git-dir and --work-tree value, each
+        # resolved against every earlier candidate (more candidates can only over-deny).
+        # More than FALLBACK_MAX candidates is denied at once: never dropped, never slow.
+        dirs, seen = [cwd], {cwd}
+        for m in FALLBACK_TARGET.finditer(command):
             d = m.group(1)
             if d[0] in "'\"":
                 d = d[1:-1]
-            if d != "-":
-                dirs.append(resolve(dirs[-1], d))
+            if d == "-":
+                continue
+            for r in [resolve(b, d) for b in dirs]:
+                if r not in seen:
+                    if len(dirs) >= FALLBACK_MAX:
+                        return None, None  # too many to check; main() words the reason
+                    seen.add(r)
+                    dirs.append(r)
         for d in dirs:
             root = checked_root(d, errors)
             if root:
                 return root, None  # main() words the reason for this case
+    if segs is None:  # unparseable: allow the rest
         if errors:
             raise errors[0]
         return None
@@ -394,10 +444,11 @@ def check_bash(command, cwd):
 
 
 def checked_root(path, errors):
-    """primary_root(path), but a RuntimeError is recorded in errors and None returned."""
+    """primary_root(path), but an error (a broken repo, or a path git or the OS cannot take,
+    such as one with a NUL byte) is recorded in errors and None returned."""
     try:
         return primary_root(path)
-    except RuntimeError as e:
+    except (RuntimeError, ValueError, OSError) as e:
         errors.append(e)
         return None
 
@@ -422,7 +473,7 @@ def main():
         path = tool_input.get("notebook_path") or tool_input.get("file_path")
         if not path:
             return
-        path = resolve(cwd, path)
+        path = resolve_file(cwd, path)
         root = primary_root(path)
         if root:
             deny(f"require-worktree: {path} is in the primary checkout {root}. "
@@ -432,12 +483,17 @@ def main():
         hit = check_bash(tool_input.get("command") or "", cwd)
         if hit:
             root, cmd = hit
-            what = (f"denied a git/gh command in the primary checkout {root} "
-                    f"(command could not be parsed; split it or simplify its quoting)" if cmd is None
+            where = f"in the primary checkout {root}" if root else "that may target a primary checkout"
+            what = (f"denied a git/gh command {where} "
+                    f"(command could not be fully parsed"
+                    f"{'' if root else ', and has too many directory targets to check'}; "
+                    f"split it, simplify its quoting, "
+                    f"or use a plain heredoc delimiter such as EOF)" if cmd is None
                     else f"`{cmd}` targets the primary checkout {root}, and this command is not "
                          f"on the primary-checkout allowlist (see CLAUDE.md)")
             deny(f"require-worktree: {what}. "
-                 f"Do new work in a linked worktree instead. From {root} run: {SUGGESTION} "
+                 f"Do new work in a linked worktree instead. From {root or 'the primary checkout'} "
+                 f"run: {SUGGESTION} "
                  f"and run the command there.")
 
 
@@ -447,6 +503,8 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception as e:  # fail open: never block work because the guard itself broke
+        # Do not copy this into a policy hook (such as the plugin merge-policy hook, #10):
+        # policy hooks must fail closed.
         # One line, with control and non-ASCII characters escaped.
         reason = f"{type(e).__name__}: {e}".encode("unicode_escape").decode("ascii")
         print(f"require-worktree: disabled ({reason})", file=sys.stderr)

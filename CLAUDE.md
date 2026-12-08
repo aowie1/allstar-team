@@ -4,6 +4,8 @@ A Claude Code plugin: agents in `agents/`, commands in `commands/`, the shared o
 
 This repo keeps `.claude/allstar-team.yml` local (gitignored), so agents reviewing this repo use the defaults.
 
+Changelog, versioning and review rules for maintainers and agents: `AGENTS.md`.
+
 ## Work in a linked worktree, never the primary checkout
 
 All new work happens in a linked git worktree. The primary checkout (the directory the repo was cloned into) is left alone, because it often has someone else's branch and uncommitted state.

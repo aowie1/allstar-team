@@ -15,7 +15,7 @@ Needs an entry:
 - Change `PROJECT_TEMPLATE.md` (consumers must re-sync their `CLAUDE.md`).
 - Change a requirement (CLI, permissions, subagent spawning).
 
-No entry needed: typo fixes, wording that does not change behavior, README-only edits, maintainer-only scripts (`release.sh`, the `check-*`/`test-*` gates), repo-internal files such as this one and `CLAUDE.md`.
+No entry needed: typo fixes, wording that does not change behavior, README-only edits, maintainer-only scripts (`release.sh`, `check-output-contract.sh`, `check-trusted-findings-bash.sh`, `test-require-worktree.sh`, `sync-output-blocks.py`), repo-internal files such as this one and `CLAUDE.md`.
 
 ### Format
 
@@ -44,7 +44,7 @@ Breaking = a consumer's existing workflow, prompts, `CLAUDE.md` block or automat
 
 ## Releasing
 
-Only when the owner asks. Do not bump versions on ordinary feature work. Follow [README: Releasing](README.md#releasing); `scripts/release.sh` checks the version and `## [X.Y.Z]` section before tagging. Never push a tag unless the owner asks.
+Only when the owner asks. Do not bump versions on ordinary feature work. Follow [README: Releasing](README.md#releasing); `scripts/release.sh` runs the pre-tag checks listed there. Push the tag only when the owner asks, even mid-release.
 
 ## Reviewing
 

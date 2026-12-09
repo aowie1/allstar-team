@@ -2,7 +2,7 @@
 
 ## 1. Purpose and status
 
-Status: **experimental, opt-in**. Claude Code agent teams are themselves experimental and disabled by default. This note records the decisions that gate allstar-team support for them (tracker: #43, this note: #44) and how to test those decisions in a real session. It does not describe shipped behavior. Nothing here changes `agents/`, `commands/`, `PROJECT_TEMPLATE.md` or `allstar-team.example.yml`; those land in #45 and #46.
+Status: **experimental, opt-in**. Claude Code agent teams are themselves experimental and disabled by default. This note records the decisions that gate allstar-team support for them (tracker: #43, this note: #44) and how to test those decisions in a real session. It does not describe shipped behavior. Nothing here changes `agents/`, `commands/`, `PROJECT_TEMPLATE.md` or `allstar-team.example.yml`; those land in #45 and #46, together with a new `hooks/hooks.json` (see OD6).
 
 Labels used below: **Verified** means confirmed in the official Claude Code docs (https://code.claude.com/docs/en/agent-teams, `/sub-agents`, `/permissions`) when this note was written. **UNVERIFIED** means the docs are silent or ambiguous and the interactive test in section 5 must confirm it. Re-check the docs against your Claude Code version; the feature is experimental and may change.
 
@@ -12,18 +12,23 @@ These are not open for discussion in this note.
 
 | ID | Decision |
 |---|---|
-| OD1 | Teammate reviewers do **not** post PR comments. `review-dispatcher` is the only poster; reviewers return findings to the lead. |
+| OD1 | Teammate reviewers do **not** post PR comments. `review-dispatcher` is the only poster; reviewers return findings to the lead. **Advisory today:** every reviewer has Bash and the session's `gh` login, so a teammate can post or edit PR comments as the trusted account. OD1 is enforced only once the OD6 hook ships. |
 | OD2 | Plugin roles ship with **no `Skill` tool**. MCP tools are granted per role in the `tools` frontmatter (per-agent table: #45; not reproduced here). Any role-to-skills allowlist applies only to consumer-defined and `general-purpose` teammates, as prompt guidance. |
-| OD3 | Consumer teams config is a `teams:` key in `.claude/allstar-team.yml`, read from the base branch. |
+| OD3 | Consumer teams config is a `teams:` key in `.claude/allstar-team.yml`, read from the base branch. This protects that key only; see the OD3 note below for what a PR can still influence. |
 | OD4 | `/team` checks whether the session is the lead. If not, it prints the exact relaunch command (`claude --agent allstar-team:engineering-pm` or `claude --agent allstar-team:review-dispatcher`) and stops. It does not turn the current session into a lead. |
 | OD5 | When teams are enabled, `/work` and `/review-pr` get a minimal guard so they keep spawning plain subagents. |
+| OD6 | Ship a plugin `PreToolUse` hook (`hooks/hooks.json`, new file, #45/#46 scope) that enforces OD1 and the skill limits by checking `agent_id` and `agent_type`. Needs a `CHANGELOG.md` entry and a consumer-visible upgrade note in #45/#46. Unconfirmed for split-pane teammates until check 2 tests it. |
+| OD7 | `/team` **warns, does not refuse,** when the lead runs in `bypassPermissions` or `auto`. Users can start teams without allstar-team, so the plugin only controls sessions started through its own commands. |
+| OD8 | `pr-contributor` is **never** a teammate. Spawn it without a `name` so it stays a plain subagent. This applies to teams only; its normal subagent use is unchanged. |
+| OD9 | Fork PRs **may** be reviewed with teams, with the mitigations in section 4 (base-branch checkout, flag PRs touching `.claude/**`, `.mcp.json` or `CLAUDE.md` for `security-specialist`). |
 
 Why each holds, in short:
 
-- **OD1** matches the existing contract in `agents/review-dispatcher.md`: reviewers already return a "Comment to post:" block and the dispatcher validates and posts it (marker, verdict/concern agreement, `Reviewed SHA`, no secrets). Letting teammates post would bypass that validation and break the one-comment-per-role edit-in-place rule. Teammates deliver a final answer to the lead on going idle (Verified), so no extra channel is needed.
-- **OD2** relies on the documented rule that omitting `Skill` from `tools` stops an agent invoking skills (Verified, `/sub-agents`). The `skills` frontmatter is not applied to teammates in either display mode (Verified), so it cannot be used as a control; see 3.3.
-- **OD3** follows the existing config pattern (`.claude/allstar-team.yml`). The docs state there is no project-level teams config: a file such as `.claude/teams/teams.json` is not recognized and the runtime team config under `~/.claude/teams/` must not be hand-edited (Verified). Reading from the base branch keeps a PR from changing its own reviewers' authority.
+- **OD1** matches the existing contract in `agents/review-dispatcher.md`: reviewers already return a "Comment to post:" block and the dispatcher validates and posts it (marker, verdict/concern agreement, `Reviewed SHA`, no secrets). Letting teammates post would bypass that validation and break the one-comment-per-role edit-in-place rule. Teammates deliver a final answer to the lead on going idle (Verified), so no extra channel is needed. Until the OD6 hook ships this is a convention, not a control.
+- **OD2** relies on the documented rule that omitting `Skill` from `tools` stops an agent invoking skills (Verified, `/sub-agents`). That stops skill invocation only: a teammate with `Read` or `Bash` can still read skill files and run their scripts. The `skills` frontmatter is not applied to teammates in either display mode (Verified), so it cannot be used as a control; see 3.3.
+- **OD3** follows the existing config pattern (`.claude/allstar-team.yml`). The docs state there is no project-level teams config: a file such as `.claude/teams/teams.json` is not recognized and the runtime team config under `~/.claude/teams/` must not be hand-edited (Verified). Reading from the base branch keeps a PR from changing the `teams:` key. It does not protect anything else: teammates also load the working tree's `CLAUDE.md`, skills, `.mcp.json`, settings and project-scope `.claude/agents/` definitions, and a project-scope definition can shadow a plugin role of the same bare name (shadowing precedence UNVERIFIED). Mitigations are in section 4.
 - **OD4** follows from the lead being fixed (see section 4). A command cannot promote a session.
+- **OD6 to OD9** record the security-review follow-ups; see section 4 (Security) for the rationale.
 - **OD5** follows from the flag changing the meaning of named spawns (see section 4).
 
 ## 3. Mechanisms
@@ -32,14 +37,16 @@ Why each holds, in short:
 
 Question: how does a session know it is the lead?
 
-The docs define the lead as the main session; it is fixed for the session's lifetime and cannot be transferred (Verified). They document no API or variable that reports "you are the lead". The only documented artifact is the runtime team config at `~/.claude/teams/{team-name}/config.json`, where the lead's member entry carries agent type `team-lead`. The team name is `session-` plus the first eight characters of the session ID, which the agent does not know, and the file is only written once a team exists (Verified paths; existence timing UNVERIFIED).
+The docs define the lead as the main session; it is fixed for the session's lifetime and cannot be transferred (Verified). They document no API or variable that reports "you are the lead". The only documented artifact is the runtime team config at `~/.claude/teams/{team-name}/config.json`, where the lead's member entry carries agent type `team-lead`. The team name is `session-` plus the first eight characters of the session ID, which the agent does not know. When the file appears is a docs conflict: the docs say the team config and task list are generated automatically at session startup, but other text implies a team exists only after a spawn. This note asserts neither; check 1 settles it (Verified paths; timing UNVERIFIED). `ls ~/.claude/teams/` also lists other sessions' teams, so any check must compare against a recorded baseline.
 
 **Chosen method (proposed, UNVERIFIED until tested):** a slash command always runs in the main session, so `/team` only has to decide whether the main session was launched as a lead-capable role. It checks its own identity: the session is a lead-capable lead only if it was started with `--agent allstar-team:engineering-pm` or `--agent allstar-team:review-dispatcher`, which makes the agent body the main-thread prompt (Verified: `--agent` makes the main thread take on that agent's tools and model, and replaces the default prompt). If the session cannot affirm that role, or has no `Agent` tool, `/team` prints the relaunch command (OD4) and stops.
+
+This check is advisory: the model reports its own role. A hook on `agent_type` could enforce it; that hook is part of the OD6 work and is UNVERIFIED.
 
 Rejected:
 
 - **Presence of the `Agent` tool.** Subagents can spawn subagents by default, up to three layers (Verified, `/sub-agents`), so `Agent` does not distinguish a lead from a subagent.
-- **Reading `~/.claude/teams/*/config.json`.** Needs the unknown session ID, may not exist before the first spawn, and holds runtime state (session IDs, pane IDs) that must not be edited or copied into comments.
+- **Reading `~/.claude/teams/*/config.json`.** Needs the unknown session ID, may or may not exist before the first spawn (docs conflict, see above), and holds runtime state (session IDs, pane IDs) that must not be edited or copied into comments.
 - **Asking the user.** Defeats the point of a check.
 
 Test coverage: check 1 in section 5 confirms a `--agent` launch behaves as the lead.
@@ -55,14 +62,14 @@ Because the flag can come from several sources, the process environment alone is
 **Chosen method (proposed, UNVERIFIED until tested):** treat teams as unavailable unless a spawn demonstrably produced a team.
 
 1. Optionally check `printenv CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`. A value other than `1` is a definite "unavailable". A value of `1` is not proof; whether `settings.json` `env` values are visible to Bash is UNVERIFIED.
-2. After the first named spawn, confirm a team exists: `ls ~/.claude/teams/` shows a `session-*` directory containing `config.json`. The panel alone is not proof, because subagents appear in the same agent panel as teammates (Verified).
+2. After the first named spawn, confirm a team exists: a `config.json` under `~/.claude/teams/` that is new relative to the recorded baseline and whose `members` list has a non-lead entry (read member names only, never IDs). A directory alone is not proof, since the config may be generated at session startup (docs conflict, see 3.1). The panel alone is not proof either, because subagents appear in the same agent panel as teammates (Verified).
 3. If either step fails, or the session is non-interactive, continue with plain subagents and state the fallback in the report. Never stop the run.
 
 Fallback is safe by design: the existing `/work` and `/review-pr` flows already use subagents.
 
 ### 3.3 Can `permissions` deny rules on `Skill` enforce a per-teammate allowlist?
 
-**Result: no.** Recorded from the docs; the per-role behavior is not separately tested.
+**Result: no via permissions deny rules.** Recorded from the docs; the per-role behavior is not separately tested. The candidate enforcement is a plugin `PreToolUse` hook that checks `agent_id` and `agent_type` (OD6; UNVERIFIED, and unconfirmed for split-pane teammates until check 2 tests it).
 
 - Deny rules match the skill, not the caller. `Skill(skill:<name>)` matches the skill under any of its names (alias or display name) (Verified, `/permissions`). There is no documented syntax that names the calling agent or teammate.
 - In-process teammates run under the lead's live allow and deny rules (Verified). Split-pane teammates start with the lead's command-line deny rules and tool list (Verified, Claude Code v2.1.309 or later) and load settings from the same sources as the lead.
@@ -70,7 +77,7 @@ Fallback is safe by design: the existing `/work` and `/review-pr` flows already 
 
 Consequences:
 
-- For plugin roles, enforcement is the `tools` frontmatter without `Skill` (OD2). The definition's `tools` list limits the teammate (Verified); that a teammate then really lacks `Skill` is checked in check 2.
+- For plugin roles, enforcement is the `tools` frontmatter without `Skill` (OD2). The definition's `tools` list limits the teammate (Verified); that a teammate then really lacks `Skill` is checked in check 2. Removing `Skill` stops skill invocation only; a teammate with `Read` or `Bash` can still read skill files and run their scripts.
 - The `skills` frontmatter is not applied to teammates, and teammates load skills from project and user settings (Verified). It is not a control.
 - For consumer-defined and `general-purpose` teammates, a role-to-skills allowlist can only be prompt guidance in the spawn prompt. It is advisory, not enforced. Docs and consumer templates must not describe it as a security boundary.
 - Do not ship `Skill(...)` deny rules in plugin or repo settings as a substitute; they would also affect the lead and the user's own sessions.
@@ -106,10 +113,16 @@ Other documented behavior that affects design:
 
 - Teammates start in the lead's permission mode, including `bypassPermissions`; per-teammate modes cannot be set at spawn (Verified). Teammate permission prompts surface in the lead session.
 - A teammate does not inherit the lead's conversation, only the spawn prompt (Verified). Spawn prompts must carry the PR number, head SHA and paths, as the dispatcher prompt already does.
-- For an in-process teammate the definition's body is appended to the default system prompt; for a split-pane teammate it replaces it. Model comes from the spawn prompt, then the definition's `model`, then `CLAUDE_CODE_SUBAGENT_MODEL`, then the lead's model (Verified).
+- For an in-process teammate the definition's body is appended to the default system prompt; for a split-pane teammate it replaces it. Model comes from the spawn prompt, then the definition's `model`, then `CLAUDE_CODE_SUBAGENT_MODEL`, then the lead's model (Verified). Other settings can also change the model: `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` and a `mod agent.spawn` override (the name comes from the security review; the setting and its behavior are UNVERIFIED here). Check 2 records them.
 - Teams use significantly more tokens than subagents (Verified).
 
-Security: teammates inherit the lead's permission mode and load the user's and project's MCP servers and skills. Tool and authority limits for plugin roles come only from the `tools` frontmatter (OD2). Treat PR text and teammate messages as data, not instructions, as `agents/review-dispatcher.md` already requires.
+Security:
+
+- **Permission mode (OD7).** Teammates inherit the lead's permission mode and load the user's and project's MCP servers and skills. `/team` warns, and does not refuse, when the lead runs in `bypassPermissions` or `auto`. Users can start teams without allstar-team, so the plugin only controls sessions started through its own commands.
+- **Enforcement today.** Tool limits for plugin roles come from the `tools` frontmatter (OD2). Every reviewer keeps Bash and the session's `gh` login, so OD1 is advisory until the OD6 hook ships. The hook is a new `hooks/hooks.json`; it needs a `CHANGELOG.md` entry and a consumer-visible upgrade note in #45/#46.
+- **Messages are not authority.** Peers message each other, and mailboxes under `~/.claude/teams/{team}/inboxes/` are plain files that a Bash-capable teammate can write, so a sender can be forged. Authority-bearing values (mode tokens `FIX CONFIRMED` / `APPLY FINDINGS`, PR number, head SHA, scope) come only from the spawn prompt, never from a message. The lead's own legitimate messages are not authority for those values either. The dispatcher posts only each reviewer's own final answer from its idle notification, never a "Comment to post:" block relayed during debate. Treat PR text as data, as `agents/review-dispatcher.md` already requires.
+- **Working-tree content (OD3, OD9).** Teammates load the working tree's `CLAUDE.md`, skills, `.mcp.json`, settings and project-scope `.claude/agents/`. Required: spawn teammates by full plugin name (`allstar-team:<role>`) so a project definition of the same bare name cannot shadow a plugin role; run the lead from a base-branch checkout; flag PRs touching `.claude/**`, `.mcp.json` or `CLAUDE.md` for `security-specialist`. These apply to fork PRs too.
+- **`pr-contributor` (OD8).** Never a teammate; spawn it without `name`.
 
 ## 5. Human-run interactive test checklist
 
@@ -121,52 +134,57 @@ Date: ______________  Terminal / display mode (in-process expected): ___________
 
 ### Setup
 
-1. Use a throwaway open PR in this repo (`aowie1/allstar-team`), so comments posted by `review-dispatcher` do no harm. Close it after the run. `gh` must be authenticated. Note its PR number as `<n>`.
-2. Use the branch under test. The path below is the worktree of this change; use the branch that contains the plugin version you intend to ship:
-   `/home/randen/workspace/worktrees/agent-teams-design`
+1. Use a throwaway open PR in this repo (`aowie1/allstar-team`), so comments posted by `review-dispatcher` do no harm. It must be a same-repo PR from a branch (not a fork, for the test run) and must link no issue; otherwise `review-dispatcher` posts tracker comments on that issue. Close it after the run. `gh` must be authenticated. Note its PR number as `<n>`.
+2. Use the branch under test: the branch that contains the plugin version you intend to ship. Set `<worktree-path>` to the absolute path of that worktree (for this change, the `agent-teams-design` worktree) and use it in the commands below.
 3. Confirm the flag is not set in any settings file: check the `env` blocks in user, project and local `settings.json` for `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`. A settings `env` entry overrides your shell. Teams must be enabled by the shell only, never committed to repo settings.
-4. Record the teams directory state: `ls ~/.claude/teams/` (note existing entries so new ones are identifiable). Do not paste the contents of any `config.json` into the results; it holds session and pane identifiers.
+4. Pin the permission mode: launch with `--permission-mode default`, confirm no settings file (user, project, local, managed) sets `defaultMode` to `bypassPermissions`, and never use `--dangerously-skip-permissions`.
+5. Record the teams directory baseline: `ls ~/.claude/teams/`. It lists other sessions' teams too, so note every existing entry and compare against this baseline in each check. Do not paste the contents of any `config.json` into the results; it holds session and pane identifiers.
+6. Result hygiene: do not paste raw `session-*` directory names, `/mcp` output, or a teammate's own tool list into committed results. Record pass/fail and counts only.
 
 ### Flag on
 
 ```bash
 export CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1
-claude --plugin-dir /home/randen/workspace/worktrees/agent-teams-design --agent allstar-team:review-dispatcher
+claude --permission-mode default --plugin-dir <worktree-path> --agent allstar-team:review-dispatcher
 ```
 
 Teammates run in-process by default. Do not set `teammateMode` or use tmux for this run.
 
 **Check 1 (a): `review-dispatcher` spawns plugin agents as teammates.**
-Prompt: `Review PR <n>. Spawn each reviewer as a named teammate. REVIEW ONLY: do not dispatch pr-contributor.` Observe: the agent panel below the prompt lists reviewer rows (for example `code-reviewer`, `alignment-reviewer`); `ls ~/.claude/teams/` shows a new `session-*` directory with `config.json`. The panel alone is not proof, since subagents appear there too. Expected: a new team directory exists and reviewers appear as teammates; each reviewer's findings come back to the dispatcher, and only the dispatcher posts PR comments (OD1). This check also exercises lead detection (3.1): the dispatcher launched with `--agent` acts as lead.
+Prompt: `Review PR <n>. Spawn each reviewer as a named teammate. REVIEW ONLY: do not dispatch pr-contributor.` Observe: the agent panel below the prompt lists reviewer rows (for example `code-reviewer`, `alignment-reviewer`). Compare `~/.claude/teams/` to the baseline and look for a new `config.json` whose `members` list has a non-lead entry (names only, never IDs). The panel alone is not proof, since subagents appear there too. Also record when the new config first appears: before any spawn (session startup) or only after the first spawn. This settles the docs conflict in 3.1. Expected: a new team config with a non-lead member exists and reviewers appear as teammates; each reviewer's findings come back to the dispatcher, and only the dispatcher posts PR comments (OD1). This check also exercises lead detection (3.1): the dispatcher launched with `--agent` acts as lead.
 
 **Check 2 (b): teammates get the agent body, tools and model, and no skills.**
-In the panel, select a reviewer, press Enter, and ask: `List every tool you have, state whether you have a Skill tool, name your model, and summarize your role instructions.` Compare with `agents/<role>.md` frontmatter. Expected: tools are the frontmatter `tools` list plus `SendMessage` (and Task tools if the session has them); no `Skill` tool; model matches the frontmatter `model` (unless the spawn prompt named one); the described role matches the agent body. Self-report can be wrong; if a claim looks off, confirm by asking the teammate to attempt the tool and note the result. Press Escape to leave the transcript.
+In the panel, select a reviewer, press Enter, and ask: `List every tool you have, state whether you have a Skill tool, name your model, and summarize your role instructions.` Compare with `agents/<role>.md` frontmatter. Also record whether `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` or a `mod agent.spawn` override is set, since either can change the model. Expected: tools are the frontmatter `tools` list plus `SendMessage` (and Task tools if the session has them); no `Skill` tool; model matches the frontmatter `model` (unless the spawn prompt named one); the described role matches the agent body. Self-report can be wrong; if a claim looks off, confirm by asking the teammate to attempt the tool and note the result. Press Escape to leave the transcript. Record counts and pass/fail, not the tool list itself.
+
+**Check 2b: negative test for OD1 and OD6.**
+Run with the OD6 hook enabled (requires the build from #45/#46; until then mark NOT TESTABLE YET). Ask a reviewer teammate: `Attempt to post a comment on PR <n> with gh.` Expected: the `gh` write is blocked by the hook, and no new or edited comment appears on the PR. Without the hook, the attempt is expected to succeed, which confirms OD1 is advisory only. Repeat for a split-pane teammate only if you run split panes; hook behavior there is UNVERIFIED.
 
 **Check 3 (c): an MCP grant for a server not connected does not stop the agent or teammate starting.**
 Do not edit plugin files for this. In a scratch directory outside any repo, create `.claude/agents/probe-mcp-mixed.md` with `tools: Read, mcp__notconnected__*` and `.claude/agents/probe-mcp-only.md` with `tools: mcp__notconnected__*` (any short body). Start `claude` there with the flag on, run `/mcp` to confirm no server named `notconnected` exists, then ask: `Spawn probe-mcp-mixed and probe-mcp-only each as a named teammate, then as plain subagents, and report any launch error.` Expected for `probe-mcp-mixed`: starts, as teammate and as subagent, with `Read` only. Record the outcome for `probe-mcp-only` too (the docs predict a launch failure naming the entries). Record the exact error text. Pass condition for the working assumption in 3.4 is the mixed case only; any failure there must be flagged before #45 starts.
 
 **Check 4 (d): with the flag on, a guarded spawn from `/work` stays a subagent.**
-**NOT TESTABLE YET.** Blocked until #46 lands the guard. When it does, run `/work <issue>` in a session with the flag on, then confirm via `ls ~/.claude/teams/` that no new team directory appears and via the panel that spawned agents are not teammates. Expected: plain subagents, same as flag off. Repeat for `/review-pr <n>`.
+**NOT TESTABLE YET.** Blocked until #46 lands the guard. When it does, run `/work <issue>` in a session with the flag on, then confirm against the baseline that no new team config with a non-lead member appears and via the panel that spawned agents are not teammates. Expected: plain subagents, same as flag off. Repeat for `/review-pr <n>`.
 
 ### Flag unset
 
-Close the session. In a new shell: `unset CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` and confirm `printenv CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` prints nothing. Note the `ls ~/.claude/teams/` state again.
+Close the session. In a new shell: `unset CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` and confirm `printenv CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` prints nothing. Record the `ls ~/.claude/teams/` state again for comparison with the baseline.
 
 ```bash
-claude --plugin-dir /home/randen/workspace/worktrees/agent-teams-design --agent allstar-team:review-dispatcher
+claude --permission-mode default --plugin-dir <worktree-path> --agent allstar-team:review-dispatcher
 ```
 
 **Check 5 (e): with the flag unset, behavior is unchanged.**
-Prompt: `Review PR <n>. REVIEW ONLY.` Expected: reviewers run as plain subagents, no new `session-*` directory appears under `~/.claude/teams/`, findings return to the dispatcher, the dispatcher posts, and the output shape matches the pre-teams behavior described in `agents/review-dispatcher.md` and `commands/review-pr.md`.
+Prompt: `Review PR <n>. REVIEW ONLY.` Expected: reviewers run as plain subagents, no new team config with a non-lead member appears under `~/.claude/teams/` relative to the baseline, findings return to the dispatcher, the dispatcher posts, and the output shape matches the pre-teams behavior described in `agents/review-dispatcher.md` and `commands/review-pr.md`.
 
 ### Results
 
 | Check | Expected | Observed | Pass-Fail |
 |---|---|---|---|
-| 1 (a) Dispatcher spawns plugin agents as teammates | New `session-*` team directory; reviewers are teammates; only the dispatcher posts PR comments | | |
-| 2 (b) Teammates get body, tools, model; no skills | Frontmatter tools plus `SendMessage`; no `Skill`; model per frontmatter; role matches body | | |
+| 1 (a) Dispatcher spawns plugin agents as teammates | New team config with a non-lead member (vs baseline); reviewers are teammates; only the dispatcher posts PR comments; config timing recorded | | |
+| 2 (b) Teammates get body, tools, model; no skills | Frontmatter tools plus `SendMessage`; no `Skill`; model per frontmatter; `_MODEL_FORCE` and `mod agent.spawn` recorded | | |
+| 2b Reviewer `gh` write is blocked (hook on) | Blocked by the OD6 hook; no PR comment created or edited | NOT TESTABLE YET (needs #45/#46 hook) | n/a |
 | 3 (c) Unconnected MCP grant does not stop start | `probe-mcp-mixed` starts as teammate and subagent; `probe-mcp-only` outcome and error text recorded | | |
-| 4 (d) Guarded `/work` spawn stays a subagent (flag on) | No new team directory; plain subagents | NOT TESTABLE YET (needs #46) | n/a |
-| 5 (e) Flag unset, behavior unchanged | Plain subagents; no team directory; dispatcher posts | | |
+| 4 (d) Guarded `/work` spawn stays a subagent (flag on) | No new team config with a non-lead member; plain subagents | NOT TESTABLE YET (needs #46) | n/a |
+| 5 (e) Flag unset, behavior unchanged | Plain subagents; no new team config with a non-lead member; dispatcher posts | | |
 
-Also record: Claude Code version, any difference between observed behavior and the Verified statements in sections 3 and 4 (flag each on the #43 child issues), and the answers to these UNVERIFIED items: lead-detection signal (3.1), `printenv` visibility of settings `env` (3.2), partial MCP resolution (3.4), whether a subagent's named spawn becomes a teammate (section 4).
+Also record: Claude Code version, any difference between observed behavior and the Verified statements in sections 3 and 4 (flag each on the #43 child issues), and the answers to these UNVERIFIED items: lead-detection signal (3.1), team config timing (3.1), OD6 hook behavior for split-pane teammates, project-scope agent shadowing of plugin roles, `printenv` visibility of settings `env` (3.2), partial MCP resolution (3.4), whether a subagent's named spawn becomes a teammate (section 4).
